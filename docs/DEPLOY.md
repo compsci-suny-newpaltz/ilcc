@@ -34,6 +34,14 @@ The script: pulls this repo to `/home/infra/web_ilcc`, `buildah bud --build-arg 
 - Faculty (SAML affiliation) become admins on first sign-in; `SEED_ADMINS` adds explicit ones; admins add TAs in the app (User menu → Staff).
 - The IngressRoute rule **must be one line** — Traefik v3 rejects YAML folded blocks and silently disables the router.
 
+### Autograder clock
+
+Late days are counted in `COURSE_TZ` (default `America/New_York`): Brightspace's download
+gives submission times without a zone, and the due date typed in the lab form is read on the
+same clock. Set it in the Deployment's env only if the course is not on Eastern time.
+Migration `004_lab_policy.sql` runs automatically at start; it only adds columns and tables,
+so existing assignments keep grading by test cases.
+
 ### Lab configuration
 
 The staff configuration page is `/labs`. The client calls `/api/grader/labs`

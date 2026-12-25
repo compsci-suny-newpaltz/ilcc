@@ -71,7 +71,11 @@ export default function MySubmissions() {
                       <td>{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
                       <td>{sub.title || `Assignment #${sub.assignment_id}`}</td>
                       <td title={abs(sub.submitted_at)}>{rel(sub.submitted_at)}</td>
-                      <td><span className={`${ps.badge} ${badgeCls[sub.status] || ''}`}>{sub.status}</span></td>
+                      <td>
+                        {sub.provisional && sub.status === 'graded'
+                          ? <span className={`${ps.badge} ${ps.badgeWarn}`} title="Your score and comment appear here once your instructor has confirmed them">awaiting review</span>
+                          : <span className={`${ps.badge} ${badgeCls[sub.status] || ''}`}>{sub.status}</span>}
+                      </td>
                       <td>{sub.score != null ? `${sub.score} / ${sub.max_score ?? '?'}` : '—'}</td>
                     </tr>
                     {isOpen && (

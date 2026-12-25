@@ -100,8 +100,8 @@ const q = {
   /* Test cases with no question (pre-002 rows that somehow escaped the backfill). */
   orphanCases: db.prepare('SELECT * FROM test_cases WHERE assignment_id = ? AND question_id IS NULL ORDER BY ordinal, id'),
   mappedFile: db.prepare('SELECT id, ext, is_text, content_text FROM submission_files WHERE submission_id = ? AND question_id = ? ORDER BY id LIMIT 1'),
-  files: db.prepare('SELECT id, question_id, name, ext, is_text, size, content_text, content_blob FROM submission_files WHERE submission_id = ? ORDER BY id'),
-  fileNames: db.prepare('SELECT id, question_id, name, ext FROM submission_files WHERE submission_id = ? ORDER BY name'),
+  files: db.prepare('SELECT id, question_id, name, ext, is_text, size, content_text, content_blob, mapped_by FROM submission_files WHERE submission_id = ? ORDER BY id'),
+  fileNames: db.prepare('SELECT id, question_id, name, ext, mapped_by FROM submission_files WHERE submission_id = ? ORDER BY name'),
   upsertResult: db.prepare(`INSERT INTO results (submission_id, test_case_id, file_id, actual_stdout, passed, diff_json, runtime_ms, error)
     VALUES (@submission_id, @test_case_id, @file_id, @actual_stdout, @passed, @diff_json, @runtime_ms, @error)
     ON CONFLICT(submission_id, test_case_id) DO UPDATE SET
@@ -208,14 +208,18 @@ function docxText(blob) {
   } catch { return null; }
 }
 
-/* What the grader can read of each file: { id, name, ext, readable, text } — or null for files that are not documents. */
+/*
+ * What the grader can read of each file: { id, name, ext, readable, text, setAside } — or null for files that
+ * are not documents. setAside: a TA said this file answers no question, so its name proves nothing.
+ */
 function asDocument(f) {
-  if (f.is_text) return { id: f.id, name: f.name, ext: f.ext, readable: true, text: f.content_text ?? '' };
+  const setAside = f.mapped_by === 'ta' && f.question_id == null;
+  if (f.is_text) return { id: f.id, name: f.name, ext: f.ext, readable: true, text: f.content_text ?? '', setAside };
   if (f.ext === 'docx') {
     const text = f.content_blob ? docxText(f.content_blob) : null;
-    return { id: f.id, name: f.name, ext: f.ext, readable: text != null, text: text ?? '' };
+    return { id: f.id, name: f.name, ext: f.ext, readable: text != null, text: text ?? '', setAside };
   }
-  return DOCUMENTS.has(f.ext) ? { id: f.id, name: f.name, ext: f.ext, readable: false, text: '' } : null;
+  return DOCUMENTS.has(f.ext) ? { id: f.id, name: f.name, ext: f.ext, readable: false, text: '', setAside } : null;
 }
 
 const clipText = (t, n = 4000) => (String(t ?? '').length > n ? `${String(t).slice(0, n)}\n…` : String(t ?? ''));
@@ -281,7 +285,7 @@ async function gradeByPolicy(sub, a) {
       if (s) {
         usedStrays.add(s.name);
         ev.reason = `${s.name} was submitted instead`;
-        flags.push({ code: 'wrong_problem', text: `${label} is missing, and ${s.name} was submitted, which is not part of this lab` });
+        flags.push({ code: 'wrong_problem', file: s.name, text: `${label} is missing, and ${s.name} was submitted, which is not part of this lab` });
       }
     }
 
@@ -314,14 +318,36 @@ function settleSubmission(submissionId) {
   if (!sub.is_missing && !marks.size) return null;            // not graded yet: nothing to settle
 
   const files = q.fileNames.all(sub.id);
+  const questions = q.questions.all(a.id);
   const extra = [];
+  const names = (list) => `${list.slice(0, 6).join(', ')}${list.length > 6 ? ' …' : ''}`;
   if (!sub.is_missing && files.length && !files.some(f => f.question_id != null)) {
-    extra.push({ code: 'nothing_matched', text: `None of the ${files.length} file${files.length === 1 ? '' : 's'} could be matched to a question: ${files.slice(0, 6).map(f => f.name).join(', ')}${files.length > 6 ? ' …' : ''}` });
+    /* Only where it cost a question: not when the answers were found inside the documents anyway, the TA has
+       already decided, or the question has its own case that names the files ("may be in lab13.pdf"). */
+    const settled = (x) => { const m = marks.get(x.id); return !!m && (m.attempted_by_ta != null || m.attempted === 1 || m.flags.some(f => f.decide)); };
+    if (questions.some(x => !x.is_optional && !settled(x))) {
+      extra.push({ code: 'nothing_matched', text: `None of the ${files.length} file${files.length === 1 ? '' : 's'} could be matched to a question: ${names(files.map(f => f.name))}` });
+    }
+  } else if (!sub.is_missing) {
+    const told = new Set([...marks.values()].flatMap(m => m.flags.map(f => f.file).filter(Boolean)));
+    const loose = files.filter(f => f.question_id == null && f.mapped_by !== 'ta' && criteria.RUNNABLE.has(f.ext) && !told.has(f.name));
+    const open = questions.filter(x => x.kind !== 'written' && !x.is_optional && !files.some(f => f.question_id === x.id));
+    /* Numbered like a question this lab does not have: "function3.a" where the lab has Q1 and Q2. */
+    const offLab = loose.filter(f => { const n = questionNumber(f.name); return n != null && !criteria.bookIds(criteria.stem(f.name)).length && !questions.some(x => x.number === n); });
+    /* Files that got their question from a bare number in the name, which is only as good as the student's numbering. */
+    const byNumber = files.filter(f => f.question_id != null && f.mapped_by === 'auto' && !criteria.namedFor(f.name, questions.find(x => x.id === f.question_id) || {}));
+    if (loose.length && open.length) {
+      /* A program nobody could place, while a question has no program: probably that question under another name. */
+      extra.push({ code: 'unmatched_file', text: `${names(loose.map(f => f.name))} ${loose.length === 1 ? 'is' : 'are'} not matched to a question, and ${names(open.map(criteria.labelOf))} ${open.length === 1 ? 'has' : 'have'} no file. Use "Map to" if ${loose.length === 1 ? 'it answers' : 'they answer'} one of them` });
+    } else if (offLab.length && byNumber.length) {
+      /* Then the numbers in this student's file names may not be the lab's question numbers at all. */
+      extra.push({ code: 'other_numbering', text: `${names(offLab.map(f => f.name))} ${offLab.length === 1 ? 'has' : 'have'} a number this lab does not use, so the numbers in this student's file names may not be question numbers. Check that ${names(byNumber.map(f => f.name))} ${byNumber.length === 1 ? 'answers the question it was' : 'answer the questions they were'} matched to` });
+    }
   }
   const r = criteria.settle({
     assignment: a,
     submission: { ...sub, folders: JSON.parse(sub.folders_json || '[]') },
-    questions: q.questions.all(a.id).map(x => ({ ...x, mark: marks.get(x.id) })),
+    questions: questions.map(x => ({ ...x, mark: marks.get(x.id) })),
     extra, timeZone: config.courseTimeZone,
   });
 
@@ -384,9 +410,10 @@ async function gradeSubmission(submissionId) {
   return a.grading_mode === 'completion' ? gradeByPolicy(sub, a) : gradeByTests(sub);
 }
 
-async function gradeAssignment(assignmentId, { concurrency = 2 } = {}) {
+/* onlyNew: leave alone what is already graded and grade the work that came in (or changed) since. */
+async function gradeAssignment(assignmentId, { concurrency = 2, onlyNew = false } = {}) {
   syncMissing(assignmentId);
-  const ids = db.prepare('SELECT id FROM submissions WHERE assignment_id = ?').all(assignmentId).map(r => r.id);
+  const ids = db.prepare(`SELECT id FROM submissions WHERE assignment_id = ?${onlyNew ? " AND status IN ('pending', 'error')" : ''}`).all(assignmentId).map(r => r.id);
   let graded = 0, errors = 0, i = 0;
   const worker = async () => {
     while (i < ids.length) {

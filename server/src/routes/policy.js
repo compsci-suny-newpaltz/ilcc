@@ -171,6 +171,8 @@ const lastName = (name) => String(name || '').trim().split(/\s+/).slice(-1)[0].t
  * Student, when it came in, one column per question (0 or −2), the late
  * columns, the total and the comment. Students with work come first by last
  * name, then the ones who handed in nothing, then anyone held as pending.
+ * Nothing handed in is 0 by its own rule, not a sum of −2s, so those rows
+ * leave the question columns empty.
  */
 router.get('/assignments/:id/gradebook.csv', (req, res, next) => {
   try {
@@ -188,11 +190,10 @@ router.get('/assignments/:id/gradebook.csv', (req, res, next) => {
       const marks = new Map(q.marks.all(r.id).map(m => [m.question_id, m]));
       const pending = r.is_missing && r.late_excused;
       const cells = questions.map((x) => {
-        if (pending || (!r.is_missing && !marks.size)) return '';
+        if (r.is_missing || !marks.size) return '';
         if (x.is_optional) return 0;
         const m = marks.get(x.id);
-        const attempted = r.is_missing ? false : (m ? finalAttempt(m) : true);
-        return attempted ? 0 : -a.question_penalty;
+        return !m || finalAttempt(m) ? 0 : -a.question_penalty;
       });
       const off = cells.reduce((n, c) => n + (Number(c) || 0), 0);
       const auto = criteria.fullDaysLate(r.turned_in_at, a.due_at, config.courseTimeZone);
@@ -200,8 +201,8 @@ router.get('/assignments/:id/gradebook.csv', (req, res, next) => {
       const when = r.turned_in_at ? criteria.fmtMoment(r.turned_in_at, config.courseTimeZone) : (r.is_missing ? 'no submission' : '');
       lines.push([
         r.student_name, r.org_defined_id || '', when, ...cells,
-        pending ? '' : off, r.is_missing ? '' : days, r.late_excused ? 'Yes' : 'No', r.is_missing || r.late_excused ? 0 : -(days * a.late_penalty),
-        pending ? 'pending' : (r.score ?? ''), a.points, r.feedback ?? '', r.confirmed_at ? 'Yes' : 'No', json(r.review_json, []).length || '',
+        r.is_missing || !marks.size ? '' : off, r.is_missing ? '' : days, r.late_excused ? 'Yes' : 'No', r.is_missing || r.late_excused ? 0 : -(days * a.late_penalty),
+        pending ? 'pending' : (r.score ?? ''), a.points, r.feedback ?? '', r.confirmed_at ? 'Yes' : 'No', r.confirmed_at ? '' : (json(r.review_json, []).length || ''),
       ].map(esc).join(','));
     }
     res.setHeader('Content-Disposition', `attachment; filename="${a.title.replace(/[^\w.-]+/g, '_')}-gradebook.csv"`);

@@ -17,6 +17,36 @@ allowlist. The server tests verify that this list matches the bundled sources.
 Faculty SSO affiliations automatically grant admin access. TAs must first be
 added by an admin through the account menu → Staff, as with the autograder.
 
+## Autograder
+
+Staff grade a lab from the Brightspace download: **Autograder → the lab → Upload zip**. Each
+assignment is graded one of two ways, chosen in its form:
+
+- **Lab policy** (the default for a new lab): every question a student attempted earns full
+  credit. Points come off only for a question not attempted (−2), for each full day late (−2,
+  counted from 11:59 PM on the due date, so less than a day late is not late), and nothing
+  handed in is 0. Every program is assembled and run (`.a`, `.bin` and `.hex`), and what it
+  printed goes into a drafted comment in the course's wording; a wrong answer is a note, never
+  a deduction. Written questions are looked up in the student's documents.
+- **Test cases**: each question is scored by the share of its test cases that pass.
+
+With the lab policy a grade is a draft until a TA confirms it. Anything that needs a person
+(a file that matches no question, the wrong problem, the same program twice, a resubmission
+after the deadline, a document that could not be read) is listed under **Needs your call**
+and is never decided silently. A TA can count a question either way, map a file to a
+question, excuse lateness or set the late days, edit the score and the comment, and then
+confirm. Students who handed in nothing come from the **Class list**, which fills itself from
+every import in the same term. Uploading a newer download of the same lab keeps the work
+already done and grades only what is new or changed.
+
+Exports: a gradebook CSV (deductions per question, late days, total, comment) and the
+Brightspace grades CSV, which carries scores only because Brightspace's import has no column
+for comments. Submission times in a Brightspace download carry no time zone, so the server
+reads them, and the due date typed in the form, in `COURSE_TZ` (default `America/New_York`).
+
+An answer key pasted into a question is stored only in the site's database and is never sent
+to students.
+
 ## Layout
 
 ```

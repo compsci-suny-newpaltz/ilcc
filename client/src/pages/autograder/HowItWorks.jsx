@@ -11,14 +11,14 @@ const readOpen = () => { try { return localStorage.getItem(KEY) !== 'collapsed';
 const C = ({ children }) => <code className={ps.code}>{children}</code>;
 
 const STEPS = [
-  ['Create an assignment', <>Title, chapter, due date. Toggle <i>Open for submissions</i> to let students submit from the editor.</>],
-  ['Add a question per graded program', <>The question <b>number</b> is what students put in their filenames — question 3 ⇒ <C>lab7q3.a</C>, <C>hw2p3.a</C>, <C>q3.a</C>… One file per question; questions with no test cases are graded by hand.</>],
-  ['Add test cases to each question', <>Each case has <b>stdin</b> (one line per <C>din</C>/<C>sin</C>/<C>ain</C>) and the <b>expected stdout</b>. Tip: run the solution from the <a href={ANSWERS_URL} target="_blank" rel="noreferrer">answer key</a> in the editor with that input and paste its output.</>],
-  ['Collect submissions', <>Brightspace → Assignments → the assignment → <b>Download all submissions</b>. On the grade page click <b>Upload zip</b>.</>],
-  ['Check the mapping matrix', <>Rows are students, columns are questions. Each cell shows which file will be graded for that question (any type — <C>.a</C> is run, others are viewed and graded by hand) — fix any <span className={`${ps.badge} ${ps.badgeWarn}`}>guessed</span> or <span className={`${ps.badge} ${ps.badgeErr}`}>missing</span> cell, then <b>Import</b>.</>],
-  ['Grade all', <>Runs every question's test cases against the mapped file for every student. Score = sum of the weights of passed cases across all questions.</>],
-  ['Review', <>Click a student to see every file they submitted, per-question results with an expected/actual diff, remap a file to another question, re-grade, or override the score and add feedback.</>],
-  ['Export', <><b>Export CSV</b> → Brightspace → Grades → Import. The CSV uses OrgDefinedId so it lines up with the gradebook.</>],
+  ['Create the lab once', <>Title and due date (the lab sheet's deadline). Leave <b>Lab policy</b> selected: 15 points, −2 for each question not attempted, −2 for each full day late, 0 when nothing was handed in. An attempt earns full credit, right or wrong.</>],
+  ['List what the lab asks for', <>One question per program or written answer. Type the program names into <b>Add several at once</b> (<C>c0401 c0402 c0403</C>), or give a question the text its file name contains. Expected output is optional: paste the program from the <a href={ANSWERS_URL} target="_blank" rel="noreferrer">answer key</a> and click <b>Run the key</b>.</>],
+  ['Upload the Brightspace zip', <>Brightspace → Assignments → the lab → <b>Download all submissions</b>, then <b>Upload zip</b> on the lab's grade page. Hand-in times, resubmissions and the comments students typed are read from it.</>],
+  ['Check the matrix, then Import', <>Rows are students, columns are questions. Each cell is the file that answers that question, matched by its name. Fix a cell that is wrong; a question the student skipped stays empty.</>],
+  ['Every program is run and a grade is drafted', <>Each <C>.a</C>, <C>.bin</C> and <C>.hex</C> file is assembled and run. What is wrong goes into the comment (<C>c0403 does not assemble (line 7: …)</C>) and costs nothing. Students on the class list with nothing in the zip get 0.</>],
+  ['Make your calls', <><b>Needs your call</b> lists what the autograder will not decide for you: a PDF it cannot read, a file for the wrong problem, the same program handed in twice, a resubmission after the deadline, a file that matches the key, a question a student left in Brightspace. Open the student to say attempted or not, excuse lateness, or edit the comment.</>],
+  ['Confirm', <><b>Confirm the N that need no decision</b> does the routine ones in one click; the rest you confirm one by one. A student sees a score and comment only after it is confirmed.</>],
+  ['Export', <><b>Gradebook</b> is the spreadsheet: each deduction, the total and the comment. <b>Brightspace grades</b> is the file Grades → Import takes; it carries scores only, because that import has no column for comments.</>],
 ];
 
 export default function HowItWorks() {
@@ -31,7 +31,7 @@ export default function HowItWorks() {
         {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
         <CircleHelp size={16} className={ps.calloutIcon} style={{ marginTop: 0 }} />
         <span>How the autograder works &amp; setup</span>
-        {!open && <span className={`${ps.small} ${ps.muted}`}>— assignment → questions → test cases → Brightspace zip → grade → CSV</span>}
+        {!open && <span className={`${ps.small} ${ps.muted}`}>— lab → questions → Brightspace zip → drafted grades → your calls → confirm → export</span>}
       </button>
       {open && (
         <div className={s.howtoBody}>
@@ -43,24 +43,28 @@ export default function HowItWorks() {
           <div className={s.naming}>
             <div className={s.namingTitle}>File naming for students</div>
             <p className={`${ps.p} ${ps.small}`} style={{ marginBottom: 8 }}>
-              Name each file with its question number: <C>&lt;anything&gt;q&lt;N&gt;.&lt;ext&gt;</C>. Works for any lab, chapter or homework prefix and any file type.
+              The program's own name is best: <C>c0401.a</C>. A question number also works: <C>&lt;anything&gt;q&lt;N&gt;.&lt;ext&gt;</C>, with any lab, chapter or homework prefix.
             </p>
             <div className={s.namingCols}>
               <div>
-                <div className={`${ps.small} ${ps.muted}`}>Detected automatically</div>
+                <div className={`${ps.small} ${ps.muted}`}>Matched automatically</div>
                 <div className={s.exList}>
-                  {['lab7q3.a', 'ch5p12.a', 'Q1.a', '2-4.c', 'hw3ex0206.a', 'labtwo_q1.lst'].map((n) => <C key={n}>{n}</C>)}
+                  {['c0401.a', 'lab5_c0401.a', 'lab7q3.a', 'ch5p12.a', 'Q1.bin', 'labtwo_q1.txt'].map((n) => <C key={n}>{n}</C>)}
                 </div>
               </div>
               <div>
-                <div className={`${ps.small} ${ps.muted}`}>Kept and viewable (only <C>.a</C> is run by the autograder)</div>
-                <div className={s.exList}>{['.txt', '.pdf', '.docx', '.c', '.lst', '.e', '.bin'].map((n) => <C key={n}>{n}</C>)}</div>
+                <div className={`${ps.small} ${ps.muted}`}>Run: <C>.a</C> <C>.bin</C> <C>.hex</C>. Kept for you to read:</div>
+                <div className={s.exList}>{['.txt', '.pdf', '.docx', '.c', '.lst', '.e'].map((n) => <C key={n}>{n}</C>)}</div>
               </div>
             </div>
             <p className={`${ps.p} ${ps.small} ${ps.muted}`} style={{ margin: '8px 0 0' }}>
-              Nothing is lost if a student names a file oddly — TAs can fix any mapping in the import matrix or on the student panel.
+              Nothing is lost if a student names a file oddly: you can fix any match in the import matrix or on the student panel. Files are matched by position in the
+              list only when every program is there and none says which question it answers, so a skipped question cannot shift the ones after it.
             </p>
           </div>
+          <p className={`${ps.p} ${ps.small} ${ps.muted}`} style={{ margin: '10px 0 0' }}>
+            An assignment can instead be graded by <b>test cases</b> (the score is the weight of the cases a program passes): pick it under <i>How it is graded</i> when you create the assignment.
+          </p>
         </div>
       )}
     </div>

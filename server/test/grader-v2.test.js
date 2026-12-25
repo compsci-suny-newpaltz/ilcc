@@ -183,13 +183,15 @@ describe('Brightspace zip → import → grade → files', () => {
     expect(r.body.find(f => f.id === p17.id).question_id).toBeNull();
   });
 
-  it('re-import replaces files and CSV still exports', async () => {
+  it('re-import of the same download keeps the grades and what a TA mapped; CSV still exports', async () => {
     const r = await request(app()).post('/api/grader/submissions/import').set(ADMIN).field('assignmentId', String(aid)).attach('zip', ZIP);
-    expect(r.body.count).toBe(26);
+    expect(r.body).toMatchObject({ count: 26, unchanged: 26 });
     const row = (await get(`/api/grader/submissions/${sampleId}`, ADMIN)).body;
     expect(row.files).toHaveLength(5);
-    expect(row.status).toBe('pending');
-    expect(row.files.find(f => f.name === 'ch3p17.a').question_number).toBe(17);
+    expect(row.status).toBe('graded');
+    /* the TA made ch3p17.a an attachment on the student panel: the same file stays one */
+    expect(row.files.find(f => f.name === 'ch3p17.a')).toMatchObject({ question_number: null, mapped_by: 'ta' });
+    expect(row.files.find(f => f.name === 'ch3p5.a')).toMatchObject({ question_number: 5, mapped_by: 'ta' });
     const csv = await get(`/api/grader/assignments/${aid}/export.csv`, ADMIN);
     expect(csv.text.split('\r\n').filter(Boolean)).toHaveLength(27);
     expect(csv.text).toContain(`"${SAMPLE}"`);

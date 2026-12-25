@@ -17,7 +17,7 @@ const config  = require('../config');
 const logger  = require('../logger');
 const { parseSubmissionsZip } = require('../services/submissions-zip');
 const { gradeSubmission, gradeAssignment, syncMissing } = require('../services/grader');
-const { storeSubmission, questionIdFor, questionsFor, questionsForMatching, filesFor } = require('../services/submissions');
+const { storeSubmission, questionIdFor, questionsFor, questionsForMatching, filesFor, taDecisions, fileKey } = require('../services/submissions');
 const criteria = require('../services/criteria');
 const policy = require('./policy');
 
@@ -34,7 +34,10 @@ const q = {
     SELECT a.*,
       (SELECT COUNT(*) FROM questions qq WHERE qq.assignment_id = a.id)  AS question_count,
       (SELECT COUNT(*) FROM test_cases t WHERE t.assignment_id = a.id)  AS test_case_count,
-      (SELECT COUNT(*) FROM submissions s WHERE s.assignment_id = a.id) AS submission_count
+      (SELECT COUNT(*) FROM submissions s WHERE s.assignment_id = a.id) AS submission_count,
+      (SELECT COUNT(*) FROM submissions s WHERE s.assignment_id = a.id AND s.is_missing = 0) AS handed_in_count,
+      (SELECT COUNT(*) FROM submissions s WHERE s.assignment_id = a.id AND s.confirmed_at IS NOT NULL) AS confirmed_count,
+      (SELECT COUNT(*) FROM submissions s WHERE s.assignment_id = a.id AND s.confirmed_at IS NULL AND s.review_json != '[]') AS review_count
     FROM assignments a ORDER BY a.created_at DESC`),
   getAssignment: db.prepare('SELECT * FROM assignments WHERE id = ?'),
   insertAssignment: db.prepare(`INSERT INTO assignments (title, chapter, description, due_at, is_open, created_by_email,
@@ -105,7 +108,13 @@ const q = {
 function validateAssignment(b, cur = null) {
   const title = String(b.title || '').trim();
   if (!title) throw bad('title required');
-  const due_at = b.due_at ? new Date(b.due_at).toISOString() : null;
+  /* due_local is the deadline as typed, on the course's clock ("2026-09-30T23:59"), whatever zone the TA's browser is in. */
+  let due_at = b.due_at ? new Date(b.due_at).toISOString() : null;
+  if (typeof b.due_local === 'string') {
+    const d = b.due_local.trim() ? criteria.fromLocalInput(b.due_local, config.courseTimeZone) : null;
+    if (b.due_local.trim() && !d) throw bad('due_local must look like 2026-09-30T23:59');
+    due_at = d ? d.toISOString() : null;
+  }
   const num = (v, fallback, name, min) => {
     if (v == null || v === '') return fallback;
     const n = Number(v);
@@ -223,11 +232,15 @@ function assignmentView(id) {
   const a = q.getAssignment.get(id);
   if (!a) return null;
   const questions = q.questions.all(id).map(x => ({ ...x, testCases: q.questionCases.all(x.id) }));
-  /* Flat testCases kept for older clients. */
-  return { ...a, questions, testCases: q.testCases.all(id) };
+  /* Flat testCases kept for older clients. time_zone is the zone Brightspace's times and the late days are in;
+     due_local is the deadline on that zone's clock, for the form. */
+  return { ...a, time_zone: config.courseTimeZone, due_local: criteria.toLocalInput(a.due_at, config.courseTimeZone), questions, testCases: q.testCases.all(id) };
 }
 
 /* ---------- assignments ---------- */
+
+/* What a new assignment starts from. */
+router.get('/settings', (req, res) => res.json({ time_zone: config.courseTimeZone, points: 15, question_penalty: 2, late_penalty: 2 }));
 
 router.get('/assignments', (req, res) => res.json(q.listAssignments.all()));
 
@@ -304,24 +317,53 @@ router.delete('/test-cases/:id', (req, res) => { q.deleteTestCase.run(req.params
 /* Strip contents: the client keeps the File and re-sends it on import. */
 const publicFile = ({ content: _c, blob: _b, ...f }) => f;
 
+/* The address a student imported from Brightspace is stored under. */
+const importEmail = (s) => (s.orgDefinedId ? `${s.orgDefinedId}@import` : `${s.displayName.replace(/\W+/g, '.').toLowerCase()}@import`);
+
+/*
+ * Which question each file of one student answers — the preview and the
+ * import both ask here, so the matrix shows exactly what gets stored.
+ * What a TA decided earlier about the same file (in the matrix or on the
+ * student panel) comes first; the names decide the rest.
+ * → { byName: { [file]: { number|null, by: 'ta'|'name'|'number'|'order' } }, strays, extras }
+ */
+function proposeMapping(s, assignmentId, matching) {
+  const kept = taDecisions(assignmentId, importEmail(s));
+  const byName = {};
+  const used = new Set();
+  for (const f of s.files) {
+    const k = kept.size ? fileKey({ name: f.name, isText: f.isText, content: f.content, blob: f.blob }) : null;
+    if (k == null || !kept.has(k)) continue;
+    const number = kept.get(k);
+    if (number != null && (used.has(number) || !matching.some(x => x.number === number))) continue;
+    if (number != null) used.add(number);
+    byName[f.name] = { number, by: 'ta', also: [] };
+  }
+  const auto = criteria.assignFiles(s.files.filter(f => !byName[f.name]), matching.filter(x => !used.has(x.number)));
+  return { byName: { ...auto.byName, ...byName }, strays: auto.strays, extras: auto.extras };
+}
+
 router.post('/parse-submissions', upload.single('zip'), (req, res, next) => {
   try {
     if (!req.file) throw bad('zip file required (field "zip")');
     const parsed = parseSubmissionsZip(req.file.buffer);
     const out = { students: parsed.students.map(s => ({ ...s, files: s.files.map(publicFile) })), index: parsed.index };
+    const full = new Map(parsed.students.map(s => [s.orgDefinedId || s.displayName, s]));
     if (req.query.assignmentId) {
       const a = q.getAssignment.get(req.query.assignmentId);
       if (!a) throw bad('assignment not found', 404);
-      out.questions = questionsFor(a.id);
-      out.assignment = { id: a.id, due_at: a.due_at, grading_mode: a.grading_mode };
+      out.questions = questionsForMatching(a.id);
+      out.assignment = { id: a.id, due_at: a.due_at, grading_mode: a.grading_mode, time_zone: config.courseTimeZone };
       /* Which file the importer will use for which question, and how late each student is. */
       const matching = questionsForMatching(a.id);
       for (const st of out.students) {
-        const { byName } = criteria.assignFiles(st.files, matching);
+        const { byName } = proposeMapping(full.get(st.orgDefinedId || st.displayName), a.id, matching);
         st.suggested = {};
         for (const f of st.files) {
           const hit = byName[f.name];
           if (!hit) continue;
+          if (hit.by === 'ta') f.mappedBy = 'ta';
+          if (hit.number == null) { f.questionNumber = null; f.questionGuessed = false; continue; }   // a TA said: answers no question
           st.suggested[hit.number] = f.name;
           f.questionNumber = hit.number;
           f.questionGuessed = hit.by === 'order';
@@ -354,38 +396,55 @@ router.post('/submissions/import', upload.single('zip'), (req, res, next) => {
     const matching = questionsForMatching(assignmentId);
     const { students } = parseSubmissionsZip(req.file.buffer);
     const unmapped = [];
+    let unchanged = 0;          // work that is exactly what was imported before: left alone, grade and all
     const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const ids = db.transaction(() => students.map(s => {
       const key = s.orgDefinedId || s.displayName;
       const override = mapping[key] || {};
-      /* File names decide (c0401.a → the question called c0401, lab4q5.a → question 5); a TA's choice in the matrix wins. */
+      /* What the matrix showed for this student: a TA's earlier decision about a file first, then the file names
+         (c0401.a → the question called c0401, lab4q5.a → question 5). */
+      const shown = proposeMapping(s, assignmentId, matching);
+      /* Where only some files are overridden, the names decide the others among the questions still free. */
       const chosenNumbers = new Set(Object.values(override).filter(n => n != null).map(Number));
-      const { byName, strays } = criteria.assignFiles(s.files.filter(f => !has(override, f.name)), matching.filter(x => !chosenNumbers.has(x.number)));
+      const rest = Object.keys(override).length
+        ? proposeMapping({ ...s, files: s.files.filter(f => !has(override, f.name)) }, assignmentId, matching.filter(x => !chosenNumbers.has(x.number)))
+        : shown;
+      const why = new Map();      // a program no question was found for → the reason
       const files = s.files.map(f => {
         const chosen = has(override, f.name);
-        const number = chosen ? override[f.name] : (byName[f.name]?.number ?? null);
+        const number = chosen ? override[f.name] : (rest.byName[f.name]?.number ?? null);
         const questionId = questionIdFor(questions, number);
-        if (questionId == null && f.ext === 'a' && !chosen) {   // a TA's explicit 'attachment' isn't a problem
-          const stray = strays.find(x => x.name === f.name);
-          const taken = f.questionNumber != null && !f.questionGuessed && questions.some(x => x.number === f.questionNumber);
-          if (stray) unmapped.push({ student: key, file: f.name, reason: `looks like ${stray.id.replace(/^Q/, 'question ')}, but this assignment has no such question` });
-          else if (taken) unmapped.push({ student: key, file: f.name, reason: `question ${f.questionNumber} already has another file` });
-          else unmapped.push({ student: key, file: f.name, reason: 'no question number in the filename' });
+        const before = shown.byName[f.name];
+        /* A person decided it: they changed what was shown, or it was their decision already. */
+        const byTa = chosen
+          ? before?.by === 'ta' || (before?.number ?? null) !== (questionId == null ? null : Number(number))
+          : rest.byName[f.name]?.by === 'ta';
+        if (questionId == null && f.ext === 'a' && !byTa) {     // a TA's explicit 'attachment' isn't a problem
+          const stray = shown.strays.find(x => x.name === f.name);
+          const extra = shown.extras.find(x => x.name === f.name);
+          const other = extra && matching.find(x => x.number === extra.number);
+          if (stray) why.set(f.name, `looks like ${stray.id.replace(/^Q/, 'question ')}, but this assignment has no such question`);
+          else if (other) why.set(f.name, `${criteria.labelOf(other)} already has another file`);
+          else why.set(f.name, 'nothing in the file name says which question it answers');
         }
         return { name: f.name, ext: f.ext, mime: f.mime, size: f.size, isText: f.isText, content: f.content, blob: f.blob,
-          submittedAt: f.submittedAt, questionId, mappedBy: chosen ? 'ta' : 'auto' };
+          submittedAt: f.submittedAt, questionId, mappedBy: byTa ? 'ta' : 'auto' };
       });
-      const email = s.orgDefinedId ? `${s.orgDefinedId}@import` : `${s.displayName.replace(/\W+/g, '.').toLowerCase()}@import`;
+      const email = importEmail(s);
       /* Everyone who hands in any lab is on the class list for the term. */
       if (s.orgDefinedId) q.rosterAdd.run(a.term, s.orgDefinedId, s.displayName, req.user.email);
-      return storeSubmission({
+      const stored = storeSubmission({
         assignmentId, email, name: s.displayName, orgDefinedId: s.orgDefinedId,
         turnedInAt: s.submittedAt, folders: s.submissions, comment: s.comment,
-      }, files).id;
+      }, files);
+      if (stored.unchanged) unchanged++;
+      /* Not a problem any more where a TA already said what the file is. */
+      for (const f of stored.files) if (why.has(f.name) && f.question_id == null && f.mapped_by !== 'ta') unmapped.push({ student: key, name: s.displayName, file: f.name, reason: why.get(f.name) });
+      return stored.id;
     }))();
     const missing = syncMissing(assignmentId);
-    logger.info({ by: req.user.email, assignmentId, count: ids.length, unmapped: unmapped.length, missing: missing.added }, 'imported submissions');
-    res.status(201).json({ count: ids.length, ids, unmapped, missing: missing.added });
+    logger.info({ by: req.user.email, assignmentId, count: ids.length, unchanged, unmapped: unmapped.length, missing: missing.added }, 'imported submissions');
+    res.status(201).json({ count: ids.length, ids, unchanged, unmapped, missing: missing.added });
   } catch (e) { next(e); }
 });
 
@@ -418,7 +477,8 @@ router.post('/submissions/:id/grade', async (req, res, next) => {
 router.post('/assignments/:id/grade-all', async (req, res, next) => {
   try {
     if (!q.getAssignment.get(req.params.id)) throw bad('not found', 404);
-    res.json(await gradeAssignment(Number(req.params.id)));
+    /* ?only=new grades what came in since the last run and leaves the rest (and its confirmations) alone. */
+    res.json(await gradeAssignment(Number(req.params.id), { onlyNew: req.query.only === 'new' }));
   } catch (e) { next(e); }
 });
 

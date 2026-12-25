@@ -42,6 +42,21 @@ function zonedTime({ y, m, d, hh = 0, mm = 0 }, timeZone) {
   return new Date(t);
 }
 
+/* What a <input type="datetime-local"> holds, read as a time in the course's zone: "2026-09-30T23:59" → that instant. */
+function fromLocalInput(text, timeZone) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)/.exec(String(text || ''));
+  if (!m) return null;
+  const [y, mo, d, hh, mm] = m.slice(1).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mm > 59) return null;
+  return zonedTime({ y, m: mo, d, hh, mm }, timeZone);
+}
+/* …and back: an instant → "2026-09-30T23:59" on the course's clock. */
+function toLocalInput(iso, timeZone) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return null;
+  return new Date(wallClock(d, timeZone)).toISOString().slice(0, 16);
+}
+
 /*
  * Whole days past the deadline. Less than a day late is not late:
  * due Oct 7 11:59 PM → Oct 8 12:20 AM is 0, Oct 9 12:15 AM is 1.
@@ -126,13 +141,14 @@ function mentions(text, question) {
  * Did the student attempt this question?
  *   question: { number, title, kind, patterns }
  *   file:     the file mapped to it, or null — { name, ext, is_text, content_text, size }
- *   docs:     every other document in the submission — { name, ext, readable, text }
- * → { attempted: true | false | null (can't tell), reason, note, flags: [{ code, text, decide }] }
+ *   docs:     every other document in the submission — { name, ext, readable, text, setAside }
+ * → { attempted: true | false | null (can't tell), reason (why, for the TA), note (for the comment), flags: [{ code, text, decide }] }
  */
 function evidence(question, file, docs = []) {
   const label = labelOf(question);
   const out = { attempted: false, reason: '', note: '', flags: [] };
-  const cantTell = (text) => { out.attempted = null; out.flags.push({ code: 'check', text, decide: true }); return out; };
+  /* `same`: what this says apart from the question's name, so the same thing about five questions is listed once. */
+  const cantTell = (text, same) => { out.attempted = null; out.flags.push({ code: 'check', text, decide: true, ...same }); return out; };
 
   if (question.kind === 'written') {
     if (file) {
@@ -143,17 +159,17 @@ function evidence(question, file, docs = []) {
     /* Programs are not where written answers live; look in the documents. */
     const papers = docs.filter((d) => !RUNNABLE.has(d.ext));
     const where = papers.find((d) => nameCovers(d.name, question) || (d.readable && mentions(d.text, question)));
-    if (where) { out.attempted = true; return out; }
+    if (where) { out.attempted = true; out.reason = `an answer was found in ${where.name}`; return out; }
     const unread = papers.filter((d) => !d.readable);
-    if (unread.length) return cantTell(`${label}: the answer may be in ${listOf(unread.map((d) => d.name))}, which the autograder cannot read`);
+    if (unread.length) return cantTell(`${label}: the answer may be in ${listOf(unread.map((d) => d.name))}, which the autograder cannot read`, { why: 'unread', files: listOf(unread.map((d) => d.name)) });
     const read = papers.filter((d) => d.readable && String(d.text).trim());
-    if (read.length) return cantTell(`${label}: no answer labelled ${label} was found in ${listOf(read.map((d) => d.name))}`);
+    if (read.length) return cantTell(`${label}: no answer labelled ${label} was found in ${listOf(read.map((d) => d.name))}`, { why: 'unlabelled', files: listOf(read.map((d) => d.name)) });
     return out;
   }
 
   /* An LCC program. */
   if (!file) {
-    const shared = docs.find((d) => RUNNABLE.has(d.ext) && nameCovers(d.name, question));
+    const shared = docs.find((d) => RUNNABLE.has(d.ext) && !d.setAside && nameCovers(d.name, question));
     if (shared) return cantTell(`${label}: ${shared.name} is named for more than one question, so ${label} may be inside it`);
     return out;
   }
@@ -201,6 +217,34 @@ function listOf(names) {
   if (n.length > 3) return `${n.slice(0, 3).join(', ')} and ${n.length - 3} more`;
   return `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
 }
+const allOf = (names) => (names.length <= 1 ? names[0] || '' : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+
+/*
+ * One unreadable PDF holding all five answers would be five cases saying the
+ * same thing. Cases that differ only in the question are listed once, for all
+ * of those questions (each question keeps its own flag for the TA's call).
+ */
+function mergeSame(review) {
+  const out = [];
+  const groups = new Map();
+  for (const { why, files, label, ...c } of review) {
+    if (!why) { out.push(c); continue; }
+    const key = `${c.code}|${why}|${files}`;
+    const g = groups.get(key);
+    if (g) { g.labels.push(label); g.ids.push(c.questionId); continue; }
+    groups.set(key, { entry: c, why, files, labels: [label], ids: [c.questionId] });
+    out.push(c);
+  }
+  for (const g of groups.values()) {
+    if (g.labels.length < 2) continue;
+    delete g.entry.questionId;
+    g.entry.questionIds = g.ids;
+    g.entry.text = g.why === 'unread'
+      ? `${allOf(g.labels)}: the answers may be in ${g.files}, which the autograder cannot read`
+      : `${allOf(g.labels)}: no answers with these labels were found in ${g.files}`;
+  }
+  return out;
+}
 
 /* ---------- file names → questions ---------- */
 
@@ -238,10 +282,14 @@ function numbersIn(name) {
   }
   return [first, ...rest];
 }
+/* The file name carries the question's own name ("lab5_c0401.a" for c0401): a match nobody has to doubt. */
+function namedFor(name, question) {
+  const s = squash(stem(name));
+  return patternsOf(question).some((p) => containsId(s, p));
+}
 /* Does this file's NAME say it answers the question? */
 function nameCovers(name, question) {
-  const s = squash(stem(name));
-  if (patternsOf(question).some((p) => containsId(s, p))) return true;
+  if (namedFor(name, question)) return true;
   return question.number != null && !bookIds(stem(name)).length && numbersIn(name).includes(question.number);
 }
 
@@ -265,7 +313,8 @@ function fileRank(file, question) {
  *   files:     [{ name, ext, questionNumber (number read from the name, or null), questionGuessed }]
  *   questions: [{ number, title, kind, patterns }]
  * → { byName: { [fileName]: { number, by: 'name'|'number'|'order', also: [numbers] } },
- *     strays: [{ name, id }] — files that name a problem this lab does not have }
+ *     strays: [{ name, id }]     — files that name a problem this lab does not have
+ *     extras: [{ name, number }] — files that name a question another file already answers }
  *
  * A name match ("c0401") always beats a bare number, and nothing is ever
  * numbered by alphabetical position unless every program is present, so a
@@ -314,13 +363,17 @@ function assignFiles(allFiles, questions) {
   }
 
   const strays = [];
+  const extras = [];
   for (const f of files) {
     if (byName[f.name]) continue;
+    const hits = hitsOf.get(f);
     const ids = bookIds(stem(f.name));
-    if (ids.length) strays.push({ name: f.name, id: ids[0] });
-    else if (f.questionNumber != null && RUNNABLE.has(f.ext) && !questions.some((q) => q.number === f.questionNumber)) strays.push({ name: f.name, id: `Q${f.questionNumber}` });
+    if (hits.length) extras.push({ name: f.name, number: hits[0].number });        // a second c0401: not a wrong problem
+    else if (ids.length) strays.push({ name: f.name, id: ids[0] });
+    else if (f.questionNumber != null && questions.some((q) => q.number === f.questionNumber)) extras.push({ name: f.name, number: f.questionNumber });
+    else if (f.questionNumber != null && RUNNABLE.has(f.ext)) strays.push({ name: f.name, id: `Q${f.questionNumber}` });
   }
-  return { byName, strays };
+  return { byName, strays, extras };
 }
 
 /* The nearest "wrong problem" file for a question nobody answered: c0404.a for a missing c0405. */
@@ -421,7 +474,7 @@ function settle({ assignment, submission, questions, extra = [], timeZone }) {
     const attempted = ta != null ? !!ta : m.attempted == null ? true : !!m.attempted;
     for (const f of m.flags || []) {
       if (f.decide && ta != null) continue;                 // the TA has made the call
-      review.push({ code: f.code, text: f.text, questionId: q.id, decide: !!f.decide });
+      review.push({ code: f.code, text: f.text, questionId: q.id, decide: !!f.decide, ...(f.why ? { why: f.why, files: f.files, label } : {}) });
     }
     if (attempted) {
       anyAttempt = true;
@@ -440,9 +493,13 @@ function settle({ assignment, submission, questions, extra = [], timeZone }) {
   const excused = !!submission.late_excused;
   const latePenalty = excused ? 0 : days * Number(assignment.late_penalty);
   if (latePenalty > 0) {
-    const when = submission.turned_in_at && assignment.due_at
-      ? `submitted ${plural(days, 'day')} after the ${fmtDay(assignment.due_at, timeZone)} deadline (${fmtMoment(submission.turned_in_at, timeZone)})`
-      : `submitted ${plural(days, 'day')} late`;
+    const known = submission.turned_in_at && assignment.due_at;
+    /* Days a TA set by hand are not what the clock says, so the sentence must not claim they are. */
+    const when = days !== auto
+      ? `counted as ${plural(days, 'day')} late${known ? ` (submitted ${fmtMoment(submission.turned_in_at, timeZone)})` : ''}`
+      : known
+        ? `submitted ${plural(days, 'day')} after the ${fmtDay(assignment.due_at, timeZone)} deadline (${fmtMoment(submission.turned_in_at, timeZone)})`
+        : `submitted ${plural(days, 'day')} late`;
     deductions.push({ amount: latePenalty, text: when });
   }
 
@@ -450,14 +507,18 @@ function settle({ assignment, submission, questions, extra = [], timeZone }) {
   const folders = (submission.folders || []).filter((f) => f.when).sort((a, b) => String(a.when).localeCompare(String(b.when)));
   if (folders.length > 1 && assignment.due_at) {
     const first = folders[0].when; const last = folders[folders.length - 1].when;
-    if (new Date(first) <= new Date(assignment.due_at) && fullDaysLate(last, assignment.due_at, timeZone) > 0) {
-      review.push({ code: 'resubmitted_late', text: `Resubmitted after the deadline: first on ${fmtMoment(first, timeZone)} (on time), again on ${fmtMoment(last, timeZone)}. The late days are counted from the last one` });
+    const was = fullDaysLate(first, assignment.due_at, timeZone);
+    /* Handed in again later, and the later one costs more than the first would have. */
+    if (fullDaysLate(last, assignment.due_at, timeZone) > was) {
+      review.push({ code: 'resubmitted_late', text: `Resubmitted after the deadline: first on ${fmtMoment(first, timeZone)} (${was ? `${plural(was, 'day')} late` : new Date(first) <= new Date(assignment.due_at) ? 'on time' : 'less than a day late'}), again on ${fmtMoment(last, timeZone)}. The late days are counted from the last one` });
     }
   }
   if (assignment.due_at && !submission.turned_in_at) review.push({ code: 'no_time', text: 'No submission time is known, so lateness was not checked' });
   if (String(submission.student_comment || '').trim()) review.push({ code: 'student_comment', text: `Left a comment in Brightspace: "${clip(String(submission.student_comment).trim(), 300)}"` });
   for (const x of extra) review.push({ code: x.code, text: x.text });
-  if (!anyAttempt && questions.length && !extra.some((x) => x.code === 'nothing_matched')) review.push({ code: 'nothing_attempted', text: 'Files were submitted, but none of them counts as an attempt at any question' });
+  /* …unless a TA has already gone through every question. */
+  const undecided = questions.some((q) => !q.is_optional && (q.mark || {}).attempted_by_ta == null);
+  if (!anyAttempt && undecided && !extra.some((x) => x.code === 'nothing_matched')) review.push({ code: 'nothing_attempted', text: 'Files were submitted, but none of them counts as an attempt at any question' });
 
   const off = deductions.reduce((n, d) => n + d.amount, 0);
   const score = Math.max(0, Math.round((points - off) * 100) / 100);
@@ -469,7 +530,7 @@ function settle({ assignment, submission, questions, extra = [], timeZone }) {
   }
   if (excused && days > 0) comment += ' Late submission excused per our emails.';
 
-  return { score, max: points, comment, pending: false, late: { days, auto, excused, penalty: latePenalty }, missing, deductions, notes, review };
+  return { score, max: points, comment, pending: false, late: { days, auto, excused, penalty: latePenalty }, missing, deductions, notes, review: mergeSame(review) };
 }
 
 /*
@@ -485,9 +546,9 @@ function deductionsAddUp(comment, points, score) {
 }
 
 module.exports = {
-  wallClock, zonedTime, fullDaysLate, fmtDay, fmtMoment, termOf,
+  wallClock, zonedTime, fromLocalInput, toLocalInput, fullDaysLate, fmtDay, fmtMoment, termOf,
   codeLines, lccLines, machineWords, labelOf, mentions, evidence,
-  stem, bookIds, containsId, patternsOf, numbersIn, nameCovers, assignFiles, strayFor,
+  stem, bookIds, containsId, patternsOf, numbersIn, namedFor, nameCovers, assignFiles, strayFor,
   sameProgram, keyMatch, runNote, settle, deductionsAddUp,
   RUNNABLE,
 };

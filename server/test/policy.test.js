@@ -115,7 +115,7 @@ describe('a lab graded by the policy', () => {
     const r = await upload('/api/grader/submissions/import', brightspaceZip(LAB5), { assignmentId: String(aid) });
     expect(r.status).toBe(201);
     expect(r.body).toMatchObject({ count: 7, missing: 2 });
-    expect(r.body.unmapped).toEqual([{ student: '200003', file: 'c0404.a', reason: 'looks like c0404, but this assignment has no such question' }]);
+    expect(r.body.unmapped).toEqual([{ student: '200003', name: 'Cy Charlie', file: 'c0404.a', reason: 'looks like c0404, but this assignment has no such question' }]);
     const g = await post(`/api/grader/assignments/${aid}/grade-all`, {}, ADMIN);
     expect(g.body).toMatchObject({ graded: 9, errors: 0, total: 9 });
     await refresh();
@@ -237,6 +237,8 @@ describe('a lab graded by the policy', () => {
     expect((await get(`/api/grader/submissions/${di.submission_id}`, ADMIN)).body.feedback).toBe('Great work! Late submission excused per our emails.');
     r = await put(`/api/grader/submissions/${di.submission_id}/late`, { excused: false, days: 1 }, ADMIN);
     expect(r.body).toMatchObject({ score: 13, late: { days: 1, auto: 2, penalty: 2 } });
+    /* days set by hand are not what the clock says, and the comment does not pretend they are */
+    expect((await get(`/api/grader/submissions/${di.submission_id}`, ADMIN)).body.feedback).toBe('Good work! -2: counted as 1 day late (submitted Oct 3, 12:15 AM).');
     r = await put(`/api/grader/submissions/${di.submission_id}/late`, { days: null }, ADMIN);
     expect(r.body.score).toBe(11);
     expect((await put(`/api/grader/submissions/${di.submission_id}/late`, { days: -1 }, ADMIN)).status).toBe(400);
@@ -257,7 +259,7 @@ describe('a lab graded by the policy', () => {
     await put(`/api/grader/submissions/${ed.submission_id}/late`, { days: 1 }, ADMIN);
     let now = (await get(`/api/grader/submissions/${ed.submission_id}`, ADMIN)).body;
     expect(now).toMatchObject({ score: 13, feedback: mine, draft_score: 13, graded_by_email: 'gopeen1@newpaltz.edu' });
-    expect(now.draft_feedback).toContain('-2: submitted 1 day after the Sep 30 deadline');
+    expect(now.draft_feedback).toContain('-2: counted as 1 day late (submitted Oct 1, 8:41 AM)');
     expect(now.adds_up).toBe(false);                                         // the edited comment no longer explains the 13
     /* going back to the draft */
     r = await put(`/api/grader/submissions/${ed.submission_id}/grade`, { reset: true }, ADMIN);
@@ -333,7 +335,7 @@ describe('a lab graded by the policy', () => {
     expect(lines.slice(1).map((l) => l.split('","')[1])).toEqual(['200001', '200002', '200003', '200004', '200005', '200006', '200007', '200008', '200009']);
     expect(lines[2]).toBe('"Ben Bravo","200002","Sep 30, 9:54 PM","0","-2","0","0","-2","0","No","0","13","15","Good work! -2: c0402 not submitted.","Yes",""');
     expect(lines[4]).toContain('"Oct 3, 12:15 AM","0","0","0","0","0","2","No","-4","11","15"');
-    expect(lines[8]).toContain('"no submission","-2","-2","-2","-2","-8","","No","0","0","15","No submission was received for Lab 5');
+    expect(lines[8]).toContain('"no submission","","","","","","","No","0","0","15","No submission was received for Lab 5');   // 0 by its own rule, not a sum of -2s
     expect(lines[9]).toContain('"Ivy India","200009","no submission","","","","","","","Yes","0","pending","15","","No",""');
   });
 
@@ -359,8 +361,18 @@ describe('a lab graded by the policy', () => {
   });
 
   it('students see a policy grade only after it is confirmed', async () => {
-    const r = await post('/api/submissions', { assignmentId: aid, files: [{ questionNumber: 1, name: 'c0401.a', content: prints('in g') }] }, STUDENT);
-    expect(r.status).toBe(403);                                               // past the due date: closed
+    /* a lab graded by test cases closes at its due date; a policy lab takes late work and counts the days */
+    const byTests = await post('/api/grader/assignments', { title: 'closed by date', due_at: '2026-09-10T03:59:00.000Z', testCases: [{ expected_stdout: 'in g' }] }, ADMIN);
+    expect((await post('/api/submissions', { assignmentId: byTests.body.id, source: prints('in g') }, STUDENT)).status).toBe(403);
+    const past = await post('/api/grader/assignments', { title: 'Lab 2', grading_mode: 'completion', due_at: '2026-09-10T03:59:00.000Z', questions: [{ number: 1, title: 'c0210' }] }, ADMIN);
+    expect((await get('/api/assignments/open', STUDENT)).body.map((x) => x.id)).toContain(past.body.id);
+    const late = await post('/api/submissions', { assignmentId: past.body.id, files: [{ questionNumber: 1, name: 'c0210.a', content: prints('in g') }] }, STUDENT);
+    expect(late.status).toBe(201);
+    const lateRow = (await get(`/api/grader/submissions/${late.body.id}`, ADMIN)).body;
+    expect(lateRow.late.days).toBeGreaterThan(7);
+    expect(lateRow.score).toBe(0);                                            // never below 0
+    await put(`/api/grader/assignments/${past.body.id}`, { title: 'Lab 2', is_open: false }, ADMIN);
+    expect((await post('/api/submissions', { assignmentId: past.body.id, files: [{ questionNumber: 1, name: 'c0210.a', content: prints('in g') }] }, STUDENT)).status).toBe(403);
     const open = await post('/api/grader/assignments', {
       title: 'Lab 6', grading_mode: 'completion', questions: [{ number: 1, title: 'c0410', testCases: [{ name: 'o', stdin: '', expected_stdout: 'in g' }] }, { number: 2, title: 'c0411' }],
     }, ADMIN);
@@ -368,7 +380,7 @@ describe('a lab graded by the policy', () => {
     expect(s.status).toBe(201);
     expect(s.body).toMatchObject({ score: null, provisional: true, results: [{ name: 'o', passed: true }] });
     let mine = (await get('/api/submissions/mine', STUDENT)).body.find((x) => x.id === s.body.id);
-    expect(mine).toMatchObject({ score: null, feedback: '' });
+    expect(mine).toMatchObject({ score: null, feedback: '', provisional: true });
     const ta = (await get(`/api/grader/submissions/${s.body.id}`, ADMIN)).body;
     expect(ta).toMatchObject({ score: 13, feedback: 'Good work! -2: c0411 not submitted.' });
     await put(`/api/grader/submissions/${s.body.id}/confirm`, { confirmed: true }, ADMIN);
@@ -450,6 +462,194 @@ describe('machine code, written answers and answer keys', () => {
     });
     expect(Buffer.compare(got.body, bytes)).toBe(0);
     expect(row).toMatchObject({ score: 15, feedback: 'Great work! One note: c0701 was uploaded as the assembled .e file, so the source could not be checked.' });
+  });
+});
+
+describe('a lab of written questions', () => {
+  /* The shape of a real download of such a lab: two answers to write, files named any which way. Summer 2027 has its own class list. */
+  const SCAN = Buffer.from('%PDF-1.4\n\u0000\u0001\u0002 a scan with no text in it\n');
+  const PAPERS = [
+    { id: '500001', name: 'Ava Adams', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'lab12q1.txt': 'tables and fixups ...', 'lab12q2.txt': 'it prints 13 because ...' } }] },
+    /* nothing in the names, both answers labelled inside */
+    { id: '500002', name: 'Ben Boyd', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'linking.txt': 'Q1\nS 0001 ...\n', 'more.txt': 'Question 2: it prints 13.\n' } }] },
+    /* nothing in the names and only one of the two inside */
+    { id: '500003', name: 'Cat Cole', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'work.txt': 'Q1\nS 0001 ...\n' } }] },
+    /* her own three programs, numbered 1 to 3, and a scan */
+    { id: '500004', name: 'Dee Diaz', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'function1.a': prints('a'), 'function2.a': prints('b'), 'function3.a': prints('c'), 'scan.pdf': SCAN } }] },
+    /* everything in one PDF the autograder cannot read */
+    { id: '500005', name: 'Eli Eads', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'lab12.pdf': SCAN } }] },
+  ];
+  let aid; let rows;
+  const row = (id) => rows.find((r) => r.org_defined_id === id);
+  const refresh = async () => { rows = (await get(`/api/grader/assignments/${aid}/results`, ADMIN)).body; };
+
+  it('answers found inside the documents need no call; a doubtful match does', async () => {
+    const a = await post('/api/grader/assignments', {
+      title: 'Lab 12', grading_mode: 'completion', due_local: '2027-06-02T23:59',
+      questions: [{ number: 1, title: 'Q1', kind: 'written' }, { number: 2, title: 'Q2', kind: 'written' }],
+    }, ADMIN);
+    aid = a.body.id;
+    expect(a.body.term).toBe('Summer 2027');
+    await upload('/api/grader/submissions/import', brightspaceZip(PAPERS), { assignmentId: String(aid) });
+    await post(`/api/grader/assignments/${aid}/grade-all`, {}, ADMIN);
+    await refresh();
+    expect(rows.map((r) => [r.org_defined_id, r.score, r.review.map((c) => c.code)])).toEqual([
+      ['500001', 15, []],
+      ['500002', 15, []],                                    // no file was matched by name, and nothing is left to decide
+      ['500003', 15, ['check']],                             // Q2 is the TA's call
+      ['500004', 15, ['other_numbering']],
+      ['500005', 15, ['check']],                             // one case for the PDF, not one per question
+    ]);
+    expect(row('500003').review).toEqual([{ code: 'check', decide: true, questionId: row('500003').questions[1].question_id, text: 'Q2: no answer labelled Q2 was found in work.txt' }]);
+    expect(row('500005').review).toEqual([{ code: 'check', decide: true, questionIds: row('500005').questions.map((x) => x.question_id),
+      text: 'Q1 and Q2: the answers may be in lab12.pdf, which the autograder cannot read' }]);
+    expect(row('500005').questions.map((x) => x.flags.map((f) => f.text))).toEqual([
+      ['Q1: the answer may be in lab12.pdf, which the autograder cannot read'], ['Q2: the answer may be in lab12.pdf, which the autograder cannot read']]);
+    expect(row('500002').questions.map((x) => [x.attempted, x.reason])).toEqual([[true, 'an answer was found in linking.txt'], [true, 'an answer was found in more.txt']]);
+    expect(row('500004').review[0].text).toBe('function3.a has a number this lab does not use, so the numbers in this student\'s file names may not be question numbers. Check that function1.a, function2.a answer the questions they were matched to');
+  });
+
+  it('the TA settles it: the questions were not done on the lab\'s files', async () => {
+    const dee = row('500004');
+    for (const x of dee.questions) await put(`/api/grader/submissions/${dee.submission_id}/marks/${x.question_id}`, { attempted: false }, ADMIN);
+    const extra = dee.files.find((f) => f.name === 'function3.a');
+    await put(`/api/grader/submissions/${dee.submission_id}/files/${extra.id}`, { questionId: null }, ADMIN);   // looked at: answers no question
+    await post(`/api/grader/submissions/${dee.submission_id}/grade`, {}, ADMIN);
+    await refresh();
+    expect(row('500004')).toMatchObject({ score: 11, feedback: 'Good work! -2: Q1 not attempted. -2: Q2 not attempted.', review: [] });
+
+    /* a call on one of the two questions leaves the other one's case */
+    const cat = row('500003');
+    await put(`/api/grader/submissions/${cat.submission_id}/marks/${cat.questions[1].question_id}`, { attempted: false }, ADMIN);
+    const eli = row('500005');
+    await put(`/api/grader/submissions/${eli.submission_id}/marks/${eli.questions[0].question_id}`, { attempted: true }, ADMIN);
+    await refresh();
+    expect(row('500003')).toMatchObject({ score: 13, feedback: 'Good work! -2: Q2 not attempted.', review: [] });
+    expect(row('500005').review).toEqual([{ code: 'check', decide: true, questionId: eli.questions[1].question_id, text: 'Q2: the answer may be in lab12.pdf, which the autograder cannot read' }]);
+  });
+
+  it('files that match no program question are raised where they cost points', async () => {
+    const a = await post('/api/grader/assignments', {
+      title: 'Lab 7', grading_mode: 'completion', due_local: '2027-06-09T23:59',
+      questions: [{ number: 1, title: 'c0701' }, { number: 2, title: 'c0702' }],
+    }, ADMIN);
+    await upload('/api/grader/submissions/import', brightspaceZip([
+      { id: '500001', name: 'Ava Adams', submissions: [{ when: 'Jun 8, 2027 700 PM', files: { 'c0701.a': prints('a'), 'c0702.a': prints('b') } }] },
+      { id: '500002', name: 'Ben Boyd', submissions: [{ when: 'Jun 8, 2027 700 PM', files: { 'IMG_2041.jpg': Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 1, 2, 3]), 'notes.txt': 'see the photo' } }] },
+    ]), { assignmentId: String(a.body.id) });
+    await post(`/api/grader/assignments/${a.body.id}/grade-all`, {}, ADMIN);
+    const got = (await get(`/api/grader/assignments/${a.body.id}/results`, ADMIN)).body.filter((r) => !r.is_missing);
+    expect(got.map((r) => [r.org_defined_id, r.score, r.feedback, r.review.map((c) => c.text)])).toEqual([
+      ['500001', 15, 'Great work!', []],
+      ['500002', 11, 'Good work! -2: c0701 not submitted. -2: c0702 not submitted.', ['None of the 2 files could be matched to a question: IMG_2041.jpg, notes.txt']],
+    ]);
+  });
+});
+
+describe('a newer download of the same lab', () => {
+  let aid; let qs; let rows;
+  const row = (id) => rows.find((r) => r.org_defined_id === id);
+  const refresh = async () => { rows = (await get(`/api/grader/assignments/${aid}/results`, ADMIN)).body; };
+  const send = (students, fields = {}) => upload('/api/grader/submissions/import', brightspaceZip(students), { assignmentId: String(aid), ...fields });
+  const without = (name, files) => Object.fromEntries(Object.entries(files).filter(([k]) => k !== name));
+  /* Spring 2027: a class list of its own, so the students of the other tests are not "missing" here. */
+  const CLASS = [
+    { id: '400001', name: 'Ann Able', submissions: [{ when: 'Feb 2, 2027 954 PM', files: all() }] },
+    { id: '400002', name: 'Bo Baker', submissions: [{ when: 'Feb 2, 2027 954 PM', files: without('c0402.a', all()) }] },
+    /* c0402 handed in under a name that says nothing, and c0401 twice */
+    { id: '400003', name: 'Cy Cook', submissions: [{ when: 'Feb 2, 2027 954 PM', files: { ...without('c0402.a', all()), 'mywork.a': prints('hello'), 'lab5_c0401.a': prints('in g') } }] },
+  ];
+
+  it('the deadline is typed on the course clock, whatever zone the browser is in', async () => {
+    expect((await get('/api/grader/settings', ADMIN)).body).toEqual({ time_zone: 'America/New_York', points: 15, question_penalty: 2, late_penalty: 2 });
+    const r = await post('/api/grader/assignments', {
+      title: 'Lab 5 (spring)', grading_mode: 'completion', due_local: '2026-09-30T23:59',
+      questions: Object.entries(KEY).map(([name, out], i) => ({ number: i + 1, title: name, testCases: [{ name: 'output', stdin: '', expected_stdout: out }] })),
+    }, ADMIN);
+    aid = r.body.id; qs = r.body.questions;
+    expect(r.body).toMatchObject({ due_at: '2026-10-01T03:59:00.000Z', due_local: '2026-09-30T23:59', time_zone: 'America/New_York', term: 'Fall 2026' });   // daylight time, UTC-4
+    const winter = await put(`/api/grader/assignments/${aid}`, { title: 'Lab 5 (spring)', due_local: '2027-02-02T23:59', term: 'Spring 2027' }, ADMIN);
+    expect(winter.body).toMatchObject({ due_at: '2027-02-03T04:59:00.000Z', due_local: '2027-02-02T23:59', term: 'Spring 2027' });                          // standard time, UTC-5
+    expect((await put(`/api/grader/assignments/${aid}`, { title: 'Lab 5 (spring)', due_local: 'tomorrow' }, ADMIN)).status).toBe(400);
+    expect((await get(`/api/grader/assignments/${aid}`, ADMIN)).body.due_local).toBe('2027-02-02T23:59');
+    expect((await get('/api/grader/settings', STUDENT)).status).toBe(403);
+  });
+
+  it('only what came in is graded, and a program nobody could place is raised', async () => {
+    const r = await send(CLASS);
+    expect(r.body).toMatchObject({ count: 3, unchanged: 0, missing: 0 });
+    expect(r.body.unmapped).toEqual([
+      { student: '400003', name: 'Cy Cook', file: 'lab5_c0401.a', reason: 'c0401 already has another file' },
+      { student: '400003', name: 'Cy Cook', file: 'mywork.a', reason: 'nothing in the file name says which question it answers' },
+    ]);
+    expect((await post(`/api/grader/assignments/${aid}/grade-all?only=new`, {}, ADMIN)).body).toMatchObject({ graded: 3, total: 3 });
+    expect((await post(`/api/grader/assignments/${aid}/grade-all?only=new`, {}, ADMIN)).body).toMatchObject({ graded: 0, total: 0 });
+    await refresh();
+    expect(rows.map((x) => x.score)).toEqual([15, 13, 13]);
+    expect(row('400003').review).toEqual([{ code: 'unmatched_file', text: 'lab5_c0401.a, mywork.a are not matched to a question, and c0402 has no file. Use "Map to" if they answer one of them' }]);
+  });
+
+  it('what a TA maps on the student panel is what the next preview and import use', async () => {
+    const cy = row('400003');
+    const file = cy.files.find((f) => f.name === 'mywork.a');
+    await put(`/api/grader/submissions/${cy.submission_id}/files/${file.id}`, { questionId: qs[1].id }, ADMIN);
+    await post(`/api/grader/submissions/${cy.submission_id}/grade`, {}, ADMIN);
+    await refresh();
+    expect(row('400003')).toMatchObject({ score: 15, feedback: 'Great work!', review: [] });
+
+    const preview = await upload(`/api/grader/parse-submissions?assignmentId=${aid}`, brightspaceZip(CLASS));
+    const shown = preview.body.students.find((x) => x.orgDefinedId === '400003');
+    expect(shown.suggested).toEqual({ 1: 'c0401.a', 2: 'mywork.a', 3: 'c0403.a', 4: 'c0405.a' });
+    expect(shown.files.find((f) => f.name === 'mywork.a')).toMatchObject({ questionNumber: 2, mappedBy: 'ta' });
+  });
+
+  it('the same download again changes nothing: confirmed grades stay confirmed', async () => {
+    expect((await post(`/api/grader/assignments/${aid}/confirm-all`, {}, ADMIN)).body).toEqual({ confirmed: 3, needReview: 0, notGraded: 0 });
+    /* the page sends the whole matrix back, exactly as the preview showed it */
+    const matrix = { 400003: { 'c0401.a': 1, 'mywork.a': 2, 'c0403.a': 3, 'c0405.a': 4, 'lab5_c0401.a': null } };
+    const r = await send(CLASS, { mapping: JSON.stringify(matrix) });
+    expect(r.body).toMatchObject({ count: 3, unchanged: 3 });
+    expect(r.body.unmapped).toEqual([{ student: '400003', name: 'Cy Cook', file: 'lab5_c0401.a', reason: 'c0401 already has another file' }]);
+    expect((await post(`/api/grader/assignments/${aid}/grade-all?only=new`, {}, ADMIN)).body).toMatchObject({ graded: 0 });
+    await refresh();
+    expect(rows.map((x) => [x.score, !!x.confirmed_at])).toEqual([[15, true], [13, true], [15, true]]);
+    expect(row('400003').files.find((f) => f.name === 'mywork.a')).toMatchObject({ question_number: 2, mapped_by: 'ta' });
+    expect(row('400003').files.find((f) => f.name === 'c0401.a')).toMatchObject({ question_number: 1, mapped_by: 'auto' });
+  });
+
+  it('a student who hands the missing program in late is graded again; nobody else is touched', async () => {
+    const later = CLASS.map((s) => (s.id === '400002'
+      ? { ...s, submissions: [...s.submissions, { when: 'Feb 5, 2027 915 PM', files: { 'c0402.a': prints('hello') } }] } : s));
+    const r = await send(later);
+    expect(r.body).toMatchObject({ count: 3, unchanged: 2 });
+    expect((await post(`/api/grader/assignments/${aid}/grade-all?only=new`, {}, ADMIN)).body).toMatchObject({ graded: 1, total: 1 });
+    await refresh();
+    const bo = row('400002');
+    expect(bo.late).toMatchObject({ days: 2, penalty: 4 });
+    expect(bo).toMatchObject({ score: 11, confirmed_at: null, feedback: 'Good work! -4: submitted 2 days after the Feb 2 deadline (Feb 5, 9:15 PM).' });
+    expect(bo.review).toEqual([{ code: 'resubmitted_late', text: 'Resubmitted after the deadline: first on Feb 2, 9:54 PM (on time), again on Feb 5, 9:15 PM. The late days are counted from the last one' }]);
+    expect([row('400001'), row('400003')].map((x) => [x.score, !!x.confirmed_at])).toEqual([[15, true], [15, true]]);
+    /* re-grading everything runs it all again and still keeps the confirmations, because nothing changed */
+    expect((await post(`/api/grader/assignments/${aid}/grade-all`, {}, ADMIN)).body).toMatchObject({ graded: 3, total: 3 });
+    await refresh();
+    expect(rows.map((x) => [x.score, !!x.confirmed_at])).toEqual([[15, true], [11, false], [15, true]]);
+  });
+
+  it('a change in the matrix is the TA\'s decision and is kept; the list of labs counts what is left to do', async () => {
+    /* in the matrix the TA makes Ann's c0405.a an attachment */
+    const matrix = { 400001: { 'c0401.a': 1, 'c0402.a': 2, 'c0403.a': 3, 'c0405.a': null } };
+    const later = CLASS.map((s) => (s.id === '400002'
+      ? { ...s, submissions: [...s.submissions, { when: 'Feb 5, 2027 915 PM', files: { 'c0402.a': prints('hello') } }] } : s));
+    expect((await send(later, { mapping: JSON.stringify(matrix) })).body).toMatchObject({ unchanged: 2 });
+    await post(`/api/grader/assignments/${aid}/grade-all?only=new`, {}, ADMIN);
+    await refresh();
+    const ann = row('400001');
+    expect(ann.files.map((f) => [f.name, f.question_number, f.mapped_by])).toEqual([['c0401.a', 1, 'auto'], ['c0402.a', 2, 'auto'], ['c0403.a', 3, 'auto'], ['c0405.a', null, 'ta']]);
+    expect(ann).toMatchObject({ score: 13, confirmed_at: null, feedback: 'Good work! -2: c0405 not submitted.' });
+    /* …and without a matrix the next import still treats that file as an attachment */
+    expect((await send(later)).body).toMatchObject({ unchanged: 3 });
+    const listed = (await get('/api/grader/assignments', ADMIN)).body.find((x) => x.id === aid);
+    expect(listed).toMatchObject({ grading_mode: 'completion', submission_count: 3, handed_in_count: 3, confirmed_count: 1, review_count: 1 });
   });
 });
 
