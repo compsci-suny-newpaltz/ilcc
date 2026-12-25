@@ -6,6 +6,8 @@ require('dotenv').config();
 
 const int  = (v, d) => (v === undefined || v === '' ? d : parseInt(v, 10));
 const list = (v) => (v ? String(v).split(',').map(s => s.trim()).filter(Boolean) : []);
+/* An IANA zone name the runtime knows, or the default. */
+const timeZone = (v, d) => { try { return v ? new Intl.DateTimeFormat('en-US', { timeZone: v }).resolvedOptions().timeZone : d; } catch { return d; } };
 
 const config = {
   env:        process.env.NODE_ENV || 'development',
@@ -29,6 +31,8 @@ const config = {
   maxSessionsPerIp: int(process.env.MAX_SESSIONS_PER_IP, 4),
   graderTimeoutMs:  int(process.env.GRADER_TIMEOUT_MS, 5000),
   maxZipMb:         int(process.env.MAX_ZIP_MB, 50),
+  /* Brightspace prints submission times as wall-clock times with no zone; this is the zone they are in. */
+  courseTimeZone:   timeZone(process.env.COURSE_TZ, 'America/New_York'),
 
   version: require('../package.json').version,
   bootedAt: Date.now(),

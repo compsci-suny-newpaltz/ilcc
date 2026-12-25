@@ -6,6 +6,8 @@
  *   • at most ONE file per (submission, question) — extras become attachments
  *   • submissions.source mirrors the first mapped .a (legacy readers + /source)
  *   • replacing files drops stale results; the row goes back to 'pending'
+ *     and has to be confirmed again
+ *   • a TA's own calls (late excused, attempted or not) survive a re-import
  */
 const db = require('../db');
 
@@ -18,6 +20,10 @@ const q = {
       org_defined_id = COALESCE(excluded.org_defined_id, submissions.org_defined_id),
       source = excluded.source, submitted_at = datetime('now'), status = 'pending'`),
   byKey: db.prepare('SELECT id FROM submissions WHERE assignment_id = ? AND student_email = ?'),
+  /* What Brightspace said about it. The row is real work again (not a class-list placeholder). */
+  setMeta: db.prepare(`UPDATE submissions SET turned_in_at = @turned_in_at, folders_json = @folders_json, student_comment = @student_comment,
+    is_missing = 0, review_json = '[]', confirmed_at = NULL, confirmed_by_email = NULL WHERE id = @id`),
+  questionMeta: db.prepare('SELECT id, number, title, kind, patterns FROM questions WHERE assignment_id = ? ORDER BY ordinal, number, id'),
   deleteFiles: db.prepare('DELETE FROM submission_files WHERE submission_id = ?'),
   deleteResults: db.prepare('DELETE FROM results WHERE submission_id = ?'),
   insertFile: db.prepare(`INSERT INTO submission_files
@@ -57,10 +63,12 @@ function toFileRow(f) {
 }
 
 /*
- * storeSubmission({ assignmentId, email, name, orgDefinedId }, files) → { id, files }
+ * storeSubmission({ assignmentId, email, name, orgDefinedId, turnedInAt, folders, comment }, files) → { id, files }
  * files: see toFileRow. Replaces any previous files for that student+assignment.
+ * turnedInAt is when the student handed the work in (null when unknown),
+ * folders the Brightspace folders it came from, comment what they typed there.
  */
-const storeSubmission = db.transaction(({ assignmentId, email, name = '', orgDefinedId = null }, files) => {
+const storeSubmission = db.transaction(({ assignmentId, email, name = '', orgDefinedId = null, turnedInAt = null, folders = null, comment = '' }, files) => {
   const seen = new Set();
   const rows = files.map(toFileRow).map(r => {
     /* Second file claiming the same question → attachment, so the rule holds. */
@@ -71,10 +79,17 @@ const storeSubmission = db.transaction(({ assignmentId, email, name = '', orgDef
   const first = rows.find(r => r.question_id != null && r.ext === 'a') || rows.find(r => r.question_id != null && r.is_text);
   q.upsert.run({ assignment_id: assignmentId, student_email: email, student_name: name, org_defined_id: orgDefinedId, source: first?.content_text ?? '' });
   const { id } = q.byKey.get(assignmentId, email);
+  q.setMeta.run({ id, turned_in_at: turnedInAt, folders_json: folders ? JSON.stringify(folders) : null, student_comment: String(comment || '') });
   q.deleteResults.run(id);
   q.deleteFiles.run(id);
   for (const r of rows) q.insertFile.run({ ...r, submission_id: id });
   return { id, files: q.files.all(id) };
 });
 
-module.exports = { storeSubmission, questionIdFor, questionsFor: (assignmentId) => q.questions.all(assignmentId), filesFor: (id) => q.files.all(id), extOf };
+module.exports = {
+  storeSubmission, questionIdFor, extOf,
+  questionsFor: (assignmentId) => q.questions.all(assignmentId),
+  /* With what is needed to match file names to questions. */
+  questionsForMatching: (assignmentId) => q.questionMeta.all(assignmentId),
+  filesFor: (id) => q.files.all(id),
+};

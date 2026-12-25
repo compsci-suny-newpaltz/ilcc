@@ -3,6 +3,12 @@
  *
  * Model (see db/migrations/002): assignment → questions → test_cases;
  * submission → submission_files (one per question + attachments) → results.
+ *
+ * An assignment is graded in one of two modes (db/migrations/004):
+ *   'tests'       score = weights of the passed test cases
+ *   'completion'  the lab policy — attempt is credit, −2 per question not
+ *                 attempted, −2 per full day late (services/criteria.js).
+ *                 The TA-facing parts of that mode live in routes/policy.js.
  */
 const express = require('express');
 const multer  = require('multer');
@@ -10,8 +16,10 @@ const db      = require('../db');
 const config  = require('../config');
 const logger  = require('../logger');
 const { parseSubmissionsZip } = require('../services/submissions-zip');
-const { gradeSubmission, gradeAssignment } = require('../services/grader');
-const { storeSubmission, questionIdFor, questionsFor, filesFor } = require('../services/submissions');
+const { gradeSubmission, gradeAssignment, syncMissing } = require('../services/grader');
+const { storeSubmission, questionIdFor, questionsFor, questionsForMatching, filesFor } = require('../services/submissions');
+const criteria = require('../services/criteria');
+const policy = require('./policy');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxZipMb * 1024 * 1024, files: 1 } });
@@ -29,10 +37,13 @@ const q = {
       (SELECT COUNT(*) FROM submissions s WHERE s.assignment_id = a.id) AS submission_count
     FROM assignments a ORDER BY a.created_at DESC`),
   getAssignment: db.prepare('SELECT * FROM assignments WHERE id = ?'),
-  insertAssignment: db.prepare(`INSERT INTO assignments (title, chapter, description, due_at, is_open, created_by_email)
-    VALUES (@title, @chapter, @description, @due_at, @is_open, @created_by_email)`),
+  insertAssignment: db.prepare(`INSERT INTO assignments (title, chapter, description, due_at, is_open, created_by_email,
+      grading_mode, points, question_penalty, late_penalty, term)
+    VALUES (@title, @chapter, @description, @due_at, @is_open, @created_by_email,
+      @grading_mode, @points, @question_penalty, @late_penalty, @term)`),
   updateAssignment: db.prepare(`UPDATE assignments SET title=@title, chapter=@chapter, description=@description,
-    due_at=@due_at, is_open=@is_open, updated_at=datetime('now') WHERE id=@id`),
+    due_at=@due_at, is_open=@is_open, grading_mode=@grading_mode, points=@points, question_penalty=@question_penalty,
+    late_penalty=@late_penalty, term=@term, updated_at=datetime('now') WHERE id=@id`),
   deleteAssignment: db.prepare('DELETE FROM assignments WHERE id = ?'),
 
   questions: db.prepare('SELECT * FROM questions WHERE assignment_id = ? ORDER BY ordinal, number, id'),
@@ -40,6 +51,7 @@ const q = {
   insertQuestion: db.prepare(`INSERT INTO questions (assignment_id, number, title, description, ordinal)
     VALUES (@assignment_id, @number, @title, @description, @ordinal)`),
   updateQuestion: db.prepare('UPDATE questions SET number=@number, title=@title, description=@description, ordinal=@ordinal WHERE id=@id'),
+  updateQuestionPolicy: db.prepare('UPDATE questions SET patterns=@patterns, kind=@kind, is_optional=@is_optional, key_text=@key_text WHERE id=@id'),
   deleteQuestion: db.prepare('DELETE FROM questions WHERE id = ?'),
 
   testCases: db.prepare('SELECT * FROM test_cases WHERE assignment_id = ? ORDER BY ordinal, id'),
@@ -51,15 +63,20 @@ const q = {
     weight=@weight, ordinal=@ordinal WHERE id=@id`),
   deleteTestCase: db.prepare('DELETE FROM test_cases WHERE id = ?'),
   getTestCase: db.prepare('SELECT * FROM test_cases WHERE id = ?'),
+  deleteCaseResults: db.prepare('DELETE FROM results WHERE test_case_id = ?'),
 
   results: db.prepare(`
     SELECT s.id AS submission_id, s.assignment_id, s.student_email, s.student_name, s.org_defined_id, s.submitted_at, s.status,
-           g.score, g.max_score, g.feedback, g.graded_by_email, g.graded_at
+           s.turned_in_at, s.folders_json, s.student_comment, s.is_missing, s.late_excused, s.late_days_override, s.review_json,
+           s.confirmed_at, s.confirmed_by_email,
+           g.score, g.max_score, g.feedback, g.graded_by_email, g.graded_at, g.draft_score, g.draft_feedback
     FROM submissions s LEFT JOIN grades g ON g.submission_id = s.id
     WHERE s.assignment_id = ? ORDER BY s.student_name, s.student_email`),
   resultRow: db.prepare(`
     SELECT s.id AS submission_id, s.assignment_id, s.student_email, s.student_name, s.org_defined_id, s.submitted_at, s.status,
-           g.score, g.max_score, g.feedback, g.graded_by_email, g.graded_at
+           s.turned_in_at, s.folders_json, s.student_comment, s.is_missing, s.late_excused, s.late_days_override, s.review_json,
+           s.confirmed_at, s.confirmed_by_email,
+           g.score, g.max_score, g.feedback, g.graded_by_email, g.graded_at, g.draft_score, g.draft_feedback
     FROM submissions s LEFT JOIN grades g ON g.submission_id = s.id WHERE s.id = ?`),
   resultRows: db.prepare(`SELECT r.*, t.name AS test_name, t.weight, t.question_id FROM results r JOIN test_cases t ON t.id = r.test_case_id
     WHERE r.submission_id = ? ORDER BY t.ordinal, t.id`),
@@ -76,19 +93,40 @@ const q = {
     ON CONFLICT(submission_id) DO UPDATE SET score=excluded.score, max_score=excluded.max_score,
       feedback=excluded.feedback, graded_by_email=excluded.graded_by_email, graded_at=datetime('now')`),
   currentMax: db.prepare('SELECT COALESCE(SUM(weight),0) AS m FROM test_cases WHERE assignment_id = (SELECT assignment_id FROM submissions WHERE id = ?)'),
+  gradeOf: db.prepare('SELECT * FROM grades WHERE submission_id = ?'),
+  unconfirm: db.prepare('UPDATE submissions SET confirmed_at = NULL, confirmed_by_email = NULL WHERE id = ?'),
+  rosterAdd: db.prepare(`INSERT INTO roster (term, org_defined_id, name, added_by_email) VALUES (?, ?, ?, ?)
+    ON CONFLICT(term, org_defined_id) DO UPDATE SET name = CASE WHEN excluded.name = '' THEN roster.name ELSE excluded.name END`),
 };
 
 /* ---------- validation ---------- */
 
-function validateAssignment(b) {
+/* `cur` is the row being edited: how an assignment is graded only changes when the body says so. */
+function validateAssignment(b, cur = null) {
   const title = String(b.title || '').trim();
   if (!title) throw bad('title required');
+  const due_at = b.due_at ? new Date(b.due_at).toISOString() : null;
+  const num = (v, fallback, name, min) => {
+    if (v == null || v === '') return fallback;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < min) throw bad(`${name} must be a number of at least ${min}`);
+    return n;
+  };
+  const mode = b.grading_mode == null ? (cur?.grading_mode ?? 'tests') : String(b.grading_mode);
+  if (!['tests', 'completion'].includes(mode)) throw bad('grading_mode must be "tests" or "completion"');
+  const term = b.term == null ? (cur?.term || '') : String(b.term).trim().slice(0, 40);
   return {
     title,
     chapter: b.chapter == null || b.chapter === '' ? null : Number(b.chapter),
     description: String(b.description || ''),
-    due_at: b.due_at ? new Date(b.due_at).toISOString() : null,
+    due_at,
     is_open: b.is_open == null ? 1 : toBool(b.is_open),
+    grading_mode: mode,
+    points: num(b.points, cur?.points ?? 15, 'points', 1),
+    question_penalty: num(b.question_penalty, cur?.question_penalty ?? 2, 'the deduction per question', 0),
+    late_penalty: num(b.late_penalty, cur?.late_penalty ?? 2, 'the deduction per day late', 0),
+    /* Which class list applies. Worked out from the due date unless the TA names it. */
+    term: term || criteria.termOf(due_at, config.courseTimeZone),
   };
 }
 function validateTestCase(b, i = 0) {
@@ -96,15 +134,22 @@ function validateTestCase(b, i = 0) {
   if (b.expected_stdout == null) throw bad(`test case "${name}": expected_stdout required`);
   const weight = b.weight == null ? 1 : Number(b.weight);
   if (!(weight >= 0)) throw bad(`test case "${name}": weight must be >= 0`);
-  return { name, stdin: String(b.stdin || ''), expected_stdout: String(b.expected_stdout), weight, ordinal: Number(b.ordinal ?? i) };
+  return { id: b.id == null ? null : Number(b.id), name, stdin: String(b.stdin || ''), expected_stdout: String(b.expected_stdout), weight, ordinal: Number(b.ordinal ?? i) };
 }
 function validateQuestion(b, i = 0) {
   const number = b.number == null || b.number === '' ? i + 1 : Number(b.number);
   if (!Number.isInteger(number) || number < 0) throw bad(`question ${i + 1}: number must be a non-negative integer`);
+  if (b.kind != null && !['program', 'written'].includes(b.kind)) throw bad(`question ${i + 1}: kind must be "program" or "written"`);
+  if (b.key_text != null && Buffer.byteLength(String(b.key_text)) > config.maxCodeBytes) throw bad(`question ${i + 1}: answer key too large`, 413);
   return {
     id: b.id == null ? null : Number(b.id),
     number, title: String(b.title || `Q${number}`).trim() || `Q${number}`,
     description: String(b.description || ''), ordinal: Number(b.ordinal ?? i),
+    /* undefined = not in the body: keep what the question has. */
+    patterns: b.patterns == null ? undefined : String(b.patterns).trim().slice(0, 300),
+    kind: b.kind == null ? undefined : b.kind,
+    is_optional: b.is_optional == null ? undefined : toBool(b.is_optional),
+    key_text: b.key_text == null ? undefined : String(b.key_text),
     testCases: (Array.isArray(b.testCases) ? b.testCases : []).map(validateTestCase),
   };
 }
@@ -145,10 +190,34 @@ const replaceQuestions = db.transaction((assignmentId, qs) => {
   for (const e of existing) if (!keep.has(e.id)) q.deleteQuestion.run(e.id);
   for (const x of qs) {
     q.updateQuestion.run({ id: x._id, number: x.number, title: x.title, description: x.description, ordinal: x.ordinal });
-    q.deleteQuestionCases.run(x._id);
-    x.testCases.forEach(tc => q.insertTestCase.run({ ...tc, assignment_id: assignmentId, question_id: x._id }));
+    const was = existing.find(e => e.id === x._id);
+    q.updateQuestionPolicy.run({
+      id: x._id, patterns: x.patterns ?? was?.patterns ?? '', kind: x.kind ?? was?.kind ?? 'program',
+      is_optional: x.is_optional ?? was?.is_optional ?? 0, key_text: x.key_text ?? was?.key_text ?? '',
+    });
+    replaceCases(assignmentId, x._id, x.testCases);
   }
 });
+
+/*
+ * Replace a question's test cases without throwing away what was already
+ * graded: a case that is still there (same id, or the same name, input and
+ * expected output) keeps its row, and with it every student's stored result.
+ * Results are dropped only for a case whose input or expected output changed.
+ */
+function replaceCases(assignmentId, questionId, cases) {
+  const old = q.questionCases.all(questionId);
+  const kept = new Set();
+  const same = (o, tc) => o.name === tc.name && o.stdin === tc.stdin && o.expected_stdout === tc.expected_stdout;
+  for (const tc of cases) {
+    const match = old.find(o => tc.id != null && o.id === tc.id && !kept.has(o.id)) ?? old.find(o => !kept.has(o.id) && same(o, tc));
+    if (!match) { q.insertTestCase.run({ ...tc, assignment_id: assignmentId, question_id: questionId }); continue; }
+    kept.add(match.id);
+    if (match.stdin !== tc.stdin || match.expected_stdout !== tc.expected_stdout) q.deleteCaseResults.run(match.id);
+    q.updateTestCase.run({ ...tc, id: match.id });
+  }
+  for (const o of old) if (!kept.has(o.id)) q.deleteTestCase.run(o.id);
+}
 
 function assignmentView(id) {
   const a = q.getAssignment.get(id);
@@ -185,7 +254,7 @@ router.put('/assignments/:id', (req, res, next) => {
   try {
     const cur = q.getAssignment.get(req.params.id);
     if (!cur) throw bad('not found', 404);
-    const a = validateAssignment(req.body || {});
+    const a = validateAssignment(req.body || {}, cur);
     const qs = questionsFromBody(req.body || {});
     db.transaction(() => {
       q.updateAssignment.run({ ...a, id: cur.id });
@@ -223,6 +292,7 @@ router.put('/test-cases/:id', (req, res, next) => {
     const cur = q.getTestCase.get(req.params.id);
     if (!cur) throw bad('not found', 404);
     const tc = validateTestCase({ ...cur, ...req.body }, cur.ordinal);
+    if (tc.stdin !== cur.stdin || tc.expected_stdout !== cur.expected_stdout) q.deleteCaseResults.run(cur.id);
     q.updateTestCase.run({ ...tc, id: cur.id });
     res.json(q.getTestCase.get(cur.id));
   } catch (e) { next(e); }
@@ -240,8 +310,24 @@ router.post('/parse-submissions', upload.single('zip'), (req, res, next) => {
     const parsed = parseSubmissionsZip(req.file.buffer);
     const out = { students: parsed.students.map(s => ({ ...s, files: s.files.map(publicFile) })), index: parsed.index };
     if (req.query.assignmentId) {
-      if (!q.getAssignment.get(req.query.assignmentId)) throw bad('assignment not found', 404);
-      out.questions = questionsFor(req.query.assignmentId);
+      const a = q.getAssignment.get(req.query.assignmentId);
+      if (!a) throw bad('assignment not found', 404);
+      out.questions = questionsFor(a.id);
+      out.assignment = { id: a.id, due_at: a.due_at, grading_mode: a.grading_mode };
+      /* Which file the importer will use for which question, and how late each student is. */
+      const matching = questionsForMatching(a.id);
+      for (const st of out.students) {
+        const { byName } = criteria.assignFiles(st.files, matching);
+        st.suggested = {};
+        for (const f of st.files) {
+          const hit = byName[f.name];
+          if (!hit) continue;
+          st.suggested[hit.number] = f.name;
+          f.questionNumber = hit.number;
+          f.questionGuessed = hit.by === 'order';
+        }
+        st.daysLate = criteria.fullDaysLate(st.submittedAt, a.due_at, config.courseTimeZone);
+      }
     }
     logger.info({ by: req.user.email, students: out.students.length }, 'parsed submissions zip');
     res.json(out);
@@ -257,33 +343,49 @@ router.post('/submissions/import', upload.single('zip'), (req, res, next) => {
   try {
     if (!req.file) throw bad('zip file required (field "zip")');
     const assignmentId = Number(req.body?.assignmentId);
-    if (!q.getAssignment.get(assignmentId)) throw bad('assignment not found', 404);
+    const a = q.getAssignment.get(assignmentId);
+    if (!a) throw bad('assignment not found', 404);
     let mapping = {};
     if (req.body?.mapping) {
       try { mapping = JSON.parse(req.body.mapping); } catch { throw bad('mapping must be JSON'); }
       if (!mapping || typeof mapping !== 'object') throw bad('mapping must be an object');
     }
     const questions = questionsFor(assignmentId);
+    const matching = questionsForMatching(assignmentId);
     const { students } = parseSubmissionsZip(req.file.buffer);
     const unmapped = [];
+    const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const ids = db.transaction(() => students.map(s => {
       const key = s.orgDefinedId || s.displayName;
       const override = mapping[key] || {};
+      /* File names decide (c0401.a → the question called c0401, lab4q5.a → question 5); a TA's choice in the matrix wins. */
+      const chosenNumbers = new Set(Object.values(override).filter(n => n != null).map(Number));
+      const { byName, strays } = criteria.assignFiles(s.files.filter(f => !has(override, f.name)), matching.filter(x => !chosenNumbers.has(x.number)));
       const files = s.files.map(f => {
-        const number = Object.prototype.hasOwnProperty.call(override, f.name) ? override[f.name] : f.questionNumber;
+        const chosen = has(override, f.name);
+        const number = chosen ? override[f.name] : (byName[f.name]?.number ?? null);
         const questionId = questionIdFor(questions, number);
-        if (questionId == null && f.ext === 'a' && !Object.prototype.hasOwnProperty.call(override, f.name)) {   // a TA's explicit 'attachment' isn't a problem
-          if (number != null) unmapped.push({ student: key, file: f.name, reason: `looks like question ${number}, but this assignment has no question ${number}` });
-          else if (f.ext === 'a') unmapped.push({ student: key, file: f.name, reason: 'no question number in the filename' });
+        if (questionId == null && f.ext === 'a' && !chosen) {   // a TA's explicit 'attachment' isn't a problem
+          const stray = strays.find(x => x.name === f.name);
+          const taken = f.questionNumber != null && !f.questionGuessed && questions.some(x => x.number === f.questionNumber);
+          if (stray) unmapped.push({ student: key, file: f.name, reason: `looks like ${stray.id.replace(/^Q/, 'question ')}, but this assignment has no such question` });
+          else if (taken) unmapped.push({ student: key, file: f.name, reason: `question ${f.questionNumber} already has another file` });
+          else unmapped.push({ student: key, file: f.name, reason: 'no question number in the filename' });
         }
         return { name: f.name, ext: f.ext, mime: f.mime, size: f.size, isText: f.isText, content: f.content, blob: f.blob,
-          submittedAt: f.submittedAt, questionId, mappedBy: Object.prototype.hasOwnProperty.call(override, f.name) ? 'ta' : 'auto' };
+          submittedAt: f.submittedAt, questionId, mappedBy: chosen ? 'ta' : 'auto' };
       });
       const email = s.orgDefinedId ? `${s.orgDefinedId}@import` : `${s.displayName.replace(/\W+/g, '.').toLowerCase()}@import`;
-      return storeSubmission({ assignmentId, email, name: s.displayName, orgDefinedId: s.orgDefinedId }, files).id;
+      /* Everyone who hands in any lab is on the class list for the term. */
+      if (s.orgDefinedId) q.rosterAdd.run(a.term, s.orgDefinedId, s.displayName, req.user.email);
+      return storeSubmission({
+        assignmentId, email, name: s.displayName, orgDefinedId: s.orgDefinedId,
+        turnedInAt: s.submittedAt, folders: s.submissions, comment: s.comment,
+      }, files).id;
     }))();
-    logger.info({ by: req.user.email, assignmentId, count: ids.length, unmapped: unmapped.length }, 'imported submissions');
-    res.status(201).json({ count: ids.length, ids, unmapped });
+    const missing = syncMissing(assignmentId);
+    logger.info({ by: req.user.email, assignmentId, count: ids.length, unmapped: unmapped.length, missing: missing.added }, 'imported submissions');
+    res.status(201).json({ count: ids.length, ids, unmapped, missing: missing.added });
   } catch (e) { next(e); }
 });
 
@@ -339,7 +441,8 @@ function resultView(r, questions) {
       results,
     };
   });
-  return { ...r, files, questions: qs, results: rows };
+  /* decorate() turns the *_json columns into real fields for 'completion' assignments. */
+  return policy.decorate({ ...r, folders_json: undefined, review_json: undefined, files, questions: qs, results: rows }, r, questions);
 }
 
 router.get('/assignments/:id/results', (req, res, next) => {
@@ -400,19 +503,36 @@ router.put('/submissions/:id/files/:fileId', (req, res, next) => {
 
 router.put('/submissions/:id/grade', (req, res, next) => {
   try {
+    const sub = q.getSubmission.get(req.params.id);
+    if (!sub) throw bad('not found', 404);
+    const a = q.getAssignment.get(sub.assignment_id);
+    const prev = q.gradeOf.get(sub.id);
+    /* { reset: true } throws the hand edit away and goes back to what the autograder drafted. */
+    if (req.body?.reset) {
+      if (prev?.draft_score == null) throw bad('nothing to go back to: this submission has not been graded by the autograder');
+      q.manualGrade.run(sub.id, prev.draft_score, prev.max_score, prev.draft_feedback ?? '', 'autograder');
+      q.unconfirm.run(sub.id);
+      return res.json({ submissionId: sub.id, score: prev.draft_score, maxScore: prev.max_score, feedback: prev.draft_feedback ?? '', gradedBy: 'autograder' });
+    }
     const { score, feedback = '' } = req.body || {};
     if (!(Number(score) >= 0)) throw bad('score must be >= 0');
-    const max = q.currentMax.get(req.params.id)?.m ?? 0;
-    q.manualGrade.run(req.params.id, Number(score), max, String(feedback), req.user.email);
-    res.json({ submissionId: Number(req.params.id), score: Number(score), maxScore: max, feedback, gradedBy: req.user.email });
+    const max = a.grading_mode === 'completion' ? a.points : (q.currentMax.get(sub.id)?.m ?? 0);
+    q.manualGrade.run(sub.id, Number(score), max, String(feedback), req.user.email);
+    if (!prev || prev.score !== Number(score) || prev.feedback !== String(feedback)) q.unconfirm.run(sub.id);
+    res.json({ submissionId: sub.id, score: Number(score), maxScore: max, feedback, gradedBy: req.user.email });
   } catch (e) { next(e); }
 });
 
-/* Brightspace grade import format. */
+/*
+ * Brightspace grade import format (scores only: its importer has no column for
+ * feedback). ?confirmed=1 leaves out grades no TA has confirmed yet. Students
+ * who handed in nothing are rows too, so their 0 goes into the gradebook.
+ */
 router.get('/assignments/:id/export.csv', (req, res, next) => {
   const a = q.getAssignment.get(req.params.id);
   if (!a) return next(bad('not found', 404));
-  const rows = q.results.all(a.id);
+  let rows = q.results.all(a.id);
+  if (req.query.confirmed === '1') rows = rows.filter(r => r.confirmed_at);
   const col = `${a.title} Points Grade`;
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const lines = [['OrgDefinedId', col, 'End-of-Line Indicator'].map(esc).join(',')];
@@ -423,5 +543,7 @@ router.get('/assignments/:id/export.csv', (req, res, next) => {
   res.setHeader('Content-Disposition', `attachment; filename="${a.title.replace(/[^\w.-]+/g, '_')}-grades.csv"`);
   res.type('text/csv').send(lines.join('\r\n') + '\r\n');
 });
+
+router.use(policy.router);
 
 module.exports = router;
