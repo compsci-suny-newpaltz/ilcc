@@ -1,7 +1,7 @@
 /* Single source of truth for where the code lives. */
 export const REPO_URL = 'https://github.com/compsci-suny-newpaltz/ilcc';
 /* Private: opens only for GitHub accounts that were given access (TAs). */
-export const ANSWERS_URL = 'https://github.com/ndg8743/ilcc-answers';
+export const ANSWERS_URL = 'https://github.com/compsci-suny-newpaltz/ilcc-answers';
 export const REPO_NAME = 'compsci-suny-newpaltz/ilcc';
 export const ISSUES_URL = `${REPO_URL}/issues`;
 

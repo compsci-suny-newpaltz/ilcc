@@ -1,4 +1,4 @@
 [submodule "answers"]
 	path = answers
-	url = https://github.com/ndg8743/ilcc-answers
+	url = https://github.com/compsci-suny-newpaltz/ilcc-answers
 	branch = main

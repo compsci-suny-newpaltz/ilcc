@@ -27,7 +27,7 @@ server/src/reference/    vendored upstream interactive_lccjs (tests, docs) — n
 answers/  Answer key: a private submodule for TAs, empty unless you have access
 ```
 
-The answer key is in the private repository `ndg8743/ilcc-answers`. Nothing in the
+The answer key is in the private repository `compsci-suny-newpaltz/ilcc-answers`. Nothing in the
 app, the tests or the deploy reads it, so a normal clone works without it. TAs with
 access can fetch it with `git submodule update --init answers`, or open it from the
 **Answer key** button on the autograder page. Never commit worked answers here.
