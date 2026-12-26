@@ -1,82 +1,157 @@
 # Deploying ILCC to Hydra
 
-Prod: **https://hydra.newpaltz.edu/ilcc** · namespace `hydra-infra` · one pod.
+Production is **https://hydra.newpaltz.edu/ilcc**: one pod in the `hydra-infra` namespace of
+the Hydra cluster, built from this repository's `main`.
 
-## Day-to-day
+## A push to `main` deploys
+
+Merging a pull request is the whole procedure. GitHub calls a webhook, and Hydra builds and
+rolls out the new image. A deploy takes about a minute.
+
+```
+push to main
+  → GitHub webhook → https://hydra.newpaltz.edu/hooks/ilcc-deploy   (HMAC-verified,
+                      served by ilcc-webhook.service on the Hydra host)
+  → deploy-ilcc.sh: pull, build, import, roll, smoke
+```
+
+Pushes that arrive during a deploy are combined into one follow-up deploy.
+
+**The deploy does not wait for CI.** CI runs on the same push, in parallel. So merge only
+when the pull request's checks are green, and if something slips through, revert or push a
+fix.
+
+### Checking a deploy
+
+```bash
+curl -s https://hydra.newpaltz.edu/hooks/ilcc-deploy/status
+# {"running":false,"queued":false,"last":{"startedAt":"…","finishedAt":"…","ok":true,"sha":"…","trigger":"push by …"}}
+
+curl -s https://hydra.newpaltz.edu/ilcc/api/health
+# {"status":"ok","version":"…","uptimeSec":42}     a small uptime means the pod was just replaced
+
+curl -s https://hydra.newpaltz.edu/ilcc/api/ready
+# {"ready":true}
+```
+
+`last.sha` is the commit the deploy was started for, and `last.ok` says whether the script
+finished. To run the textbook corpus against the live site:
+
+```bash
+node .github/scripts/smoke-run.mjs https://hydra.newpaltz.edu/ilcc
+```
+
+- Logs: `journalctl -u ilcc-webhook` and `/var/log/ilcc-webhook/deploy.log` on Hydra.
+- Webhook secret: `/etc/ilcc-webhook.env` on Hydra, and the webhook's settings in this
+  repository on GitHub.
+
+## Deploying by hand
 
 ```bash
 # on the Hydra control node, as infra
-/home/infra/hydra-saml-auth/scripts/deploy-ilcc.sh            # main → build → import → roll → smoke
+/home/infra/hydra-saml-auth/scripts/deploy-ilcc.sh                    # main → build → import → roll → smoke
 /home/infra/hydra-saml-auth/scripts/deploy-ilcc.sh --ref my-branch
 /home/infra/hydra-saml-auth/scripts/deploy-ilcc.sh --rollback
 /home/infra/hydra-saml-auth/scripts/deploy-ilcc.sh --sync-downloads   # after changing a course file in /home/infra
 ```
 
-The script: pulls this repo to `/home/infra/web_ilcc`, `buildah bud --build-arg VITE_BASE=/ilcc/`, imports the image into RKE2's containerd (there is no registry), tags it `docker.io/ndg8743/ilcc:<date>` (image name only — containerd needs a registry-style name; no push happens), applies `k8s/components/ilcc/` from hydra-saml-auth, `kubectl set image`, waits for readiness through Traefik, and runs smoke checks.
+The script pulls this repository into `/home/infra/web_ilcc`, runs
+`buildah bud --build-arg VITE_BASE=/ilcc/`, imports the image into RKE2's containerd (there is
+no registry), tags it `docker.io/ndg8743/ilcc:<date>` (a name only: containerd needs a
+registry-style name, and nothing is pushed), applies `k8s/components/ilcc/` from
+hydra-saml-auth, runs `kubectl set image`, waits for readiness through Traefik, and runs smoke
+checks.
+
+### If the site does not change after a deploy
+
+The clone at `/home/infra/web_ilcc` is updated with a fast-forward pull. If the history of
+`main` is ever rewritten (a force-push), that pull cannot succeed, and the script can go on to
+build the old checkout and still report success. Reset the clone once, then deploy:
+
+```bash
+cd /home/infra/web_ilcc && git fetch origin && git reset --hard origin/main
+/home/infra/hydra-saml-auth/scripts/deploy-ilcc.sh
+```
+
+The `answers/` submodule is not needed for a build. It is a private repository, a plain pull
+leaves it as an empty folder, `.dockerignore` keeps it out of the image, and nothing in the
+app reads it.
 
 ## Where things live
 
-| what | where |
+| What | Where |
 |---|---|
-| manifests | `hydra-saml-auth/k8s/components/ilcc/` (Deployment, Service, PVCs, Middleware, IngressRoute, CronJob) |
-| secret | `ilcc-secret` in-cluster: `HYDRA_PROXY_SECRET`, `SEED_ADMINS` — never in git |
-| SQLite DB + nightly backups | PVC `ilcc-data` → `/data/ilcc.db`, `/data/backups/` |
-| course zips + textbook | PVC `ilcc-downloads` → `/data/downloads/` (synced from `/home/infra/*.zip`, `*.pdf`) |
-| logs | `kubectl -n hydra-infra logs deploy/ilcc -f` (pino JSON) |
+| Manifests | `hydra-saml-auth/k8s/components/ilcc/` (Deployment, Service, PVCs, Middleware, IngressRoute, CronJob) |
+| Secret | `ilcc-secret` in the cluster: `HYDRA_PROXY_SECRET`, `SEED_ADMINS`. Never in git. |
+| SQLite database and nightly backups | PVC `ilcc-data` → `/data/ilcc.db`, `/data/backups/` |
+| Course zips and the textbook | PVC `ilcc-downloads` → `/data/downloads/` (synced from `/home/infra/*.zip`, `*.pdf`) |
+| Logs | `kubectl -n hydra-infra logs deploy/ilcc -f` (pino JSON) |
 
-## Auth model
+## Sign-in
 
-- Traefik `hydra-forward-auth` (hydra-system) validates the SAML session cookie via hydra-auth and returns `X-Hydra-User/Email/Roles`.
-- A second middleware `ilcc-proxy-secret` adds `X-Hydra-Proxy-Secret`. The app only trusts identity headers from the pod CIDR **and** with that secret (`server/src/middleware/auth.js`).
-- Public: editor, `/setup`, `/faq`, `/docs`, `/examples`, demos, run/debug WebSockets, download manifest.
-  SSO: `/downloads`, `/materials`, `/my-submissions`, file downloads, submissions.
-  Staff: `/autograder`, `/api/grader/*` (TA+), `/api/staff` (admin).
-- Faculty (SAML affiliation) become admins on first sign-in; `SEED_ADMINS` adds explicit ones; admins add TAs in the app (User menu → Staff).
-- The IngressRoute rule **must be one line** — Traefik v3 rejects YAML folded blocks and silently disables the router.
+- Traefik's `hydra-forward-auth` (hydra-system) checks the SAML session cookie with hydra-auth
+  and returns `X-Hydra-User`, `X-Hydra-Email` and `X-Hydra-Roles`.
+- A second middleware, `ilcc-proxy-secret`, adds `X-Hydra-Proxy-Secret`. The app trusts the
+  identity headers only from the pod network **and** with that secret
+  (`server/src/middleware/auth.js`). It never trusts headers a browser sent.
+- Public: the editor, `/setup`, `/faq`, `/docs`, `/examples`, the demos, the run and debug
+  WebSockets, the download list.
+  Sign-in: `/downloads`, `/materials`, `/my-submissions`, the files themselves.
+  Staff: `/autograder`, `/labs`, `/api/grader/*` (TA and admin), `/api/staff` (admin).
+- Faculty (by SAML affiliation) become admins the first time they sign in. `SEED_ADMINS` adds
+  named ones. Admins add TAs in the app: account menu → **Staff**. An affiliation header alone
+  never makes someone a TA.
+- The IngressRoute rule **must be one line**. Traefik v3 rejects YAML folded blocks and
+  silently disables the router.
 
-### Lab configuration
+### Lab Configuration and the grader prefix
 
-The staff configuration page is `/labs`. The client calls `/api/grader/labs`
-for published labs and `/api/grader/labs/admin` for staff management. These
-requests reuse the existing SSO-protected `/ilcc/api/grader` IngressRoute, with
-forward-auth followed by the proxy-secret middleware. No separate API prefix
-needs to be added for the current client. The original `/api/labs` endpoints
-remain available for older clients, but need their own SSO routing if used.
+The staff page `/labs` calls `/api/grader/labs` for published labs and `/api/grader/labs/admin`
+for management. Both reuse the SSO-protected `/ilcc/api/grader` IngressRoute (forward-auth,
+then the proxy secret), so no extra API prefix is needed. The older `/api/labs` endpoints still
+exist, but would need their own SSO routing to be used.
 
-Express mounts the lab router before the general autograder staff gate. The lab
-router requires campus SSO for all requests, returns only published labs to
-students, and requires TA-or-admin access for management. All other grader
-endpoints retain their staff-only permissions. The page's React role guard and
-`/api/me` use the existing sign-in flow. Optional protection of `/ilcc/labs`
-itself can be added to the external IngressRoute like `/ilcc/autograder`.
+Express mounts the lab router before the general staff gate of the grader. The lab router
+requires a sign-in for every request, returns only published labs to students, and requires a
+TA or admin for management. Every other grader endpoint stays staff-only.
 
-Use the existing `/login?returnTo=...` flow for staff sign-in, preserving the
-`/ilcc/labs` destination. Faculty affiliation promotes professors to admin on
-their first authenticated request. TAs need an entry in the app's Staff list;
-an affiliation header alone does not grant TA privileges. The UI route, account
-menu, and management API all use the same staff role check as the autograder.
+If `/api/me` shows a signed-in user but a lab request returns 401, check that the request goes
+to `/ilcc/api/grader/labs/...` and that its IngressRoute passes `X-Hydra-Email` and the proxy
+secret. A 403 means the person is not staff. A 401 means the identity headers were missing or
+the session expired.
 
-Migration `003_labs.sql` creates the lab table automatically at startup on the
-existing SQLite data volume; it requires no manual database changes.
+The web manifest and the icons are linked through Vite's base URL, so `/ilcc`, `/ilcc/` and
+nested pages all request `/ilcc/site.webmanifest`. A manifest syntax error at the first
+character usually means the response was an HTML page: check the requested URL and its content
+type.
 
-If `/api/me` identifies a signed-in user but a lab request returns 401, verify
-that the request is to `/ilcc/api/grader/labs/...` and that its IngressRoute
-passes `X-Hydra-Email` and the proxy secret. A 403 indicates insufficient staff
-permissions; a 401 indicates missing trusted identity or an expired session.
-The app never trusts browser-supplied identity headers or bypasses role checks.
+## Database changes
 
-The web manifest and icons are linked using Vite's configured base URL, so
-`/ilcc`, `/ilcc/`, and nested pages all request `/ilcc/site.webmanifest`. A
-manifest syntax error at the first character often means that the response is
-an HTML page instead of JSON. Check the requested URL and response content type.
+The schema is the numbered files in `server/db/migrations/` (`001_init` to `004_lab_policy`).
+The server applies any new file when it starts, so a deploy that adds one needs no manual
+step. Migrations so far only add tables and columns, so the previous version of the code
+still runs on the migrated database and a rollback needs no database change. Keep it that
+way, or say in the pull request that a rollback needs a database restore.
+
+## The autograder's clock
+
+Late days are counted in `COURSE_TZ` (default `America/New_York`). Brightspace's download
+gives hand-in times without a zone, and the due date typed in the lab form is read on the same
+clock. Set it in the Deployment's environment only if the course is not on Eastern time.
 
 ## Data safety
 
-Both PVCs are `hydra-local` with `reclaimPolicy: Delete`. **Never `kubectl delete pvc`.** Pin the PVs to Retain after first bind (see `k8s/components/ilcc/README.md`). The CronJob keeps 14 nightly `.db.gz` backups on `ilcc-data`; copy them off-node periodically:
+Both PVCs are `hydra-local` with `reclaimPolicy: Delete`. **Never run `kubectl delete pvc`.**
+Pin the PVs to Retain after the first bind (see `k8s/components/ilcc/README.md` in
+hydra-saml-auth). The CronJob keeps 14 nightly `.db.gz` backups on `ilcc-data`. Copy them off
+the node from time to time:
 
 ```bash
 kubectl -n hydra-infra cp $(kubectl -n hydra-infra get pod -l app=ilcc -o name | cut -d/ -f2):/data/backups /home/infra/backups/ilcc/
 ```
+
+The database holds student work and grades. A backup is as sensitive as a Brightspace
+download.
 
 ## Course files
 
@@ -89,17 +164,5 @@ scripts/build-unified-cuh63.sh /home/infra /home/infra/cuh63.zip
 
 ## Student sandbox
 
-Aidan's dev copy at `/students/odonnela6/ilcc/` is unrelated to prod and untouched. Prod deploys from this repo's `main`.
-
-## Auto-deploy (since 2026-09-08)
-
-Pushing to `main` redeploys https://hydra.newpaltz.edu/ilcc automatically:
-GitHub webhook → `https://hydra.newpaltz.edu/hooks/ilcc-deploy` (HMAC-verified,
-served by `ilcc-webhook.service` on the Hydra host) → `deploy-ilcc.sh`
-(build, import, roll, smoke). Concurrent pushes coalesce into one follow-up deploy.
-
-- Status: `https://hydra.newpaltz.edu/hooks/ilcc-deploy/status` (JSON: running / last result)
-- Logs: `journalctl -u ilcc-webhook` and `/var/log/ilcc-webhook/deploy.log` on Hydra
-- Secret: `/etc/ilcc-webhook.env` on Hydra + the webhook config on the GitHub repo
-- CI (`.github/workflows/ci.yml`) runs in parallel on the same push; the deploy
-  does not wait for it — revert or push a fix if CI catches something.
+Aidan's development copy at `/students/odonnela6/ilcc/` has nothing to do with production and
+is not touched by a deploy.

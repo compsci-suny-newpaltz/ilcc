@@ -14,7 +14,11 @@
  *   onOutput(text)     — called on every write (AOUT, DOUT, SOUT, etc.)
  *   onInputRequest()   — called when the program hits SIN/DIN with no buffered input
  *   onDone()           — called when the program halts normally
- *   onError(message)   — called on assembly or runtime errors
+ *   onError(message, detail) — called on assembly or runtime errors;
+ *                        detail = { phase: 'assemble' | 'run', line?, text? }
+ *
+ * options.ext ('a' by default) may be 'bin' or 'hex' to load hand-written
+ * machine code the same way the lcc command does.
  */
 
 const fs     = require('fs');
@@ -30,10 +34,11 @@ const Interpreter = require('../web_ilcc/interpreter');
 function createRunSession(sourceCode, callbacks, options = {}) {
   const { onOutput, onInputRequest, onDone, onError } = callbacks;
   const { echoInput = true, loadPoint = 0 } = options;
+  const ext = ['bin', 'hex'].includes(options.ext) ? options.ext : 'a';
 
-  /* ── 1. Write source to a temp .a file ── */
+  /* ── 1. Write source to a temp .a (or .bin / .hex) file ── */
   const id    = crypto.randomUUID();
-  const aPath = path.join(os.tmpdir(), `lcc-${id}.a`);
+  const aPath = path.join(os.tmpdir(), `lcc-${id}.${ext}`);
   let   ePath = null;
 
   fs.writeFileSync(aPath, sourceCode, 'utf8');
@@ -45,7 +50,9 @@ function createRunSession(sourceCode, callbacks, options = {}) {
     ePath = assembler.outputFileName;
   } catch (err) {
     cleanup();
-    onError(err.message);
+    /* The assembler stops at the first error, so its line counter is where it happened. */
+    const line = ext === 'a' && assembler.errors?.length && assembler.lineNum > 0 ? assembler.lineNum : null;
+    onError(err.message, { phase: 'assemble', line, text: line ? String(assembler.currentLine ?? '').trim() : '' });
     return null;
   }
 
@@ -73,7 +80,7 @@ function createRunSession(sourceCode, callbacks, options = {}) {
       }
     } catch (err) {
       cleanup();
-      onError(`Runtime error: ${err.message}`);
+      onError(`Runtime error: ${err.message}`, { phase: 'run' });
       return;
     }
     cleanup();

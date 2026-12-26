@@ -6,19 +6,28 @@
  *   • students upload several files of mixed types (.a .txt .pdf .docx .c …)
  *   • a resubmit creates a SECOND timestamped folder for the same student —
  *     merge by orgDefinedId, newest copy of each basename wins
- *   • index.html at the root lists canonical "Last, First" names + submit times
+ *   • index.html at the root lists canonical "Last, First" names, submit times
+ *     and whatever the student typed into the comment box
  *   • each .a is usually a different question, named however the student liked
  *     (ch3p5 / lab4Q5 / q5 / 3-5 / lab4ex0305 / labfourfifthq / problem1 …)
+ *   • times are wall-clock times with no zone ("Mar 2, 2026 954 PM"); they are
+ *     read in the course's zone (COURSE_TZ), not the server's
  *
  * parseSubmissionsZip(buffer) →
- *   { students: [{ orgDefinedId, displayName, lastFirst, folders[], files: [{ name, ext, mime, size, isText, content|blob, submittedAt, questionNumber }] }],
+ *   { students: [{ orgDefinedId, displayName, lastFirst, folders[], submissions: [{ folder, when, files }],
+ *                  submittedAt (the latest one), comment,
+ *                  files: [{ name, ext, mime, size, isText, content|blob, submittedAt, questionNumber }] }],
  *     index: { hasIndex, names: n } }
  */
 const AdmZip = require('adm-zip');
 const config = require('../config');
+const { zonedTime } = require('./criteria');
 
 const MAC_JUNK = /(^|\/)(__MACOSX\/|\._)/;
-const TEXT_EXT = new Set(['a', 'txt', 'lst', 'bst', 'c', 'cpp', 'h', 'cn', 'cpn', 'an', 'md', 'csv', 'json', 'e', 'hex', 'm', 'sm', 'log']);
+const TEXT_EXT = new Set(['a', 'txt', 'lst', 'bst', 'c', 'cpp', 'h', 'cn', 'cpn', 'an', 'md', 'csv', 'json', 'bin', 'hex', 'm', 'sm', 'log']);
+/* Assembled files are bytes: stored as text they come back damaged. */
+const BINARY_EXT = new Set(['e', 'o', 'exe', 'out']);
+const MONTHS = { Jan: 1, Feb: 2, Mar: 3, Apr: 4, May: 5, Jun: 6, Jul: 7, Aug: 8, Sep: 9, Oct: 10, Nov: 11, Dec: 12 };
 const MIME = { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', doc: 'application/msword', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', zip: 'application/zip' };
 
 /* ---------- pure helpers (exported for tests) ---------- */
@@ -26,8 +35,12 @@ const MIME = { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-off
 function isMacJunkBytes(buf) {
   return buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x05 && buf[2] === 0x16 && buf[3] === 0x07;
 }
+/* Notepad's "Unicode" files are UTF-16 with a byte-order mark. */
+const utf16 = (buf) => (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe ? 'le' : buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff ? 'be' : null);
 function cleanText(buf) {
-  return buf.toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const enc = utf16(buf);
+  const text = enc === 'le' ? buf.toString('utf16le') : enc === 'be' ? Buffer.from(buf.subarray(0, buf.length & ~1)).swap16().toString('utf16le') : buf.toString('utf8');
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 }
 function extOf(name) {
   const m = name.match(/\.([A-Za-z0-9]+)$/);
@@ -39,14 +52,15 @@ function parseFolder(folder) {
   if (!m) return { orgDefinedId: folder.match(/^\s*(\d{3,})/)?.[1] ?? null, displayName: folder.replace(/^\d[\d-]*\s*-\s*/, '').trim() || folder, when: null };
   return { orgDefinedId: m[1], displayName: m[2], when: parseBrightspaceDate(m[3]) };
 }
-/* "Mar 2, 2026 954 PM" → ISO (Brightspace omits the colon in the time) */
-function parseBrightspaceDate(s) {
-  const m = String(s).match(/^([A-Z][a-z]{2}) (\d{1,2}), (\d{4}) (\d{1,2})(\d{2}) ([AP]M)$/);
-  if (!m) return null;
+/* "Mar 2, 2026 954 PM" → ISO (Brightspace omits the colon in the time). The
+   time is a wall-clock time in the course's zone, whatever zone the server runs in. */
+function parseBrightspaceDate(s, timeZone = config.courseTimeZone) {
+  const m = String(s).match(/^([A-Z][a-z]{2}) (\d{1,2}), (\d{4}) (\d{1,2}):?(\d{2}) ([AP]M)$/);
+  if (!m || !MONTHS[m[1]]) return null;
   const [, mon, d, y, hh, mm, ap] = m;
   let h = Number(hh) % 12; if (ap === 'PM') h += 12;
-  const t = Date.parse(`${mon} ${d}, ${y} ${String(h).padStart(2, '0')}:${mm}:00`);
-  return Number.isNaN(t) ? null : new Date(t).toISOString();
+  const t = zonedTime({ y: Number(y), m: MONTHS[mon], d: Number(d), hh: h, mm: Number(mm) }, timeZone);
+  return Number.isNaN(t.getTime()) ? null : t.toISOString();
 }
 
 const WORD_NUMS = [['seventeen', 17], ['thirteen', 13], ['fourteen', 14], ['fifteen', 15], ['sixteen', 16], ['eighteen', 18], ['nineteen', 19],
@@ -65,7 +79,11 @@ function questionNumber(name) {
   return null;
 }
 
-/* Parse Brightspace's index.html: { "Last, First": [{ file, submittedAt }] } */
+const unHtml = (t) => String(t).replace(/<br\s*\/?>|<\/p>|<\/div>/gi, '\n').replace(/<[^>]+>/g, '')
+  .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+  .replace(/[ \t]+\n/g, '\n').trim();
+
+/* Parse Brightspace's index.html: { "Last, First": [{ file, submittedAt, comment }] } */
 function parseIndexHtml(htmlText) {
   const out = {};
   if (!htmlText) return out;
@@ -74,8 +92,11 @@ function parseIndexHtml(htmlText) {
     const name = sec.match(/<b>([^<]+)<\/b>/)?.[1]?.trim();
     if (!name) continue;
     const files = [];
-    const re = /valign=top>([^<]+?)<p[^>]*>.*?<b>Submitted:<\/b><br>([^<]+)<\/td>/gs;
-    let m; while ((m = re.exec(sec))) files.push({ file: m[1].trim(), submittedAt: parseBrightspaceDate(m[2].trim()) });
+    const re = /valign=top>([^<]+?)<p[^>]*>(.*?)<b>Submitted:<\/b><br>([^<]+)<\/td>/gs;
+    let m; while ((m = re.exec(sec))) {
+      const comment = unHtml(m[2].replace(/^.*?<b>Comments:<\/b>/is, '').replace(/<\/td>\s*<td[^>]*>\s*$/i, ''));
+      files.push({ file: m[1].trim(), submittedAt: parseBrightspaceDate(m[3].trim()), comment });
+    }
     out[name] = files;
   }
   return out;
@@ -116,13 +137,15 @@ function parseSubmissionsZip(buffer) {
     if (data.length > 25 * 1024 * 1024) continue;
 
     if (!byId.has(key)) {
-      byId.set(key, { orgDefinedId, displayName, lastFirst: lastFirst(displayName), folders: [], _files: new Map() });
+      byId.set(key, { orgDefinedId, displayName, lastFirst: lastFirst(displayName), folders: [], _when: new Map(), _files: new Map() });
     }
     const st = byId.get(key);
     if (!st.folders.includes(folder)) st.folders.push(folder);
+    st._when.set(folder, { folder, when, files: (st._when.get(folder)?.files ?? 0) + 1 });
 
     const ext = extOf(file);
-    const isText = TEXT_EXT.has(ext) || (!MIME[ext] && looksLikeText(data));
+    /* A ".bin" that is really an assembled executable (bytes, not 0s and 1s) stays binary. */
+    const isText = !BINARY_EXT.has(ext) && looksLikeText(data) && (TEXT_EXT.has(ext) || !MIME[ext]);
     const rec = {
       name: file, ext, mime: isText ? 'text/plain' : (MIME[ext] || 'application/octet-stream'),
       size: data.length, isText,
@@ -147,11 +170,19 @@ function parseSubmissionsZip(buffer) {
       const hit = idx.find(x => x.file === stem || x.file === f.name);
       if (hit?.submittedAt) f.submittedAt = hit.submittedAt;
     }
-    /* Positional fallback: if several .a files have NO number, number them in name order. */
+    /* Positional guess: if NO .a file carries a number, number them in name order. It is only a
+       guess (questionGuessed) — the importer uses it when every program is there, never to fill gaps. */
     const asm = files.filter(f => f.ext === 'a').sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     if (asm.length && asm.every(f => f.questionNumber == null)) asm.forEach((f, i) => { f.questionNumber = i + 1; f.questionGuessed = true; });
     files.sort((a, b) => (a.ext === 'a' ? 0 : 1) - (b.ext === 'a' ? 0 : 1) || a.name.localeCompare(b.name, undefined, { numeric: true }));
-    return { orgDefinedId: st.orgDefinedId, displayName: st.displayName, lastFirst: st.lastFirst, folders: st.folders.sort(), files };
+    /* One entry per Brightspace folder, oldest first; the last one is when the work was (last) handed in. */
+    const submissions = [...st._when.values()].sort((a, b) => String(a.when || '').localeCompare(String(b.when || '')));
+    const times = [...submissions.map(x => x.when), ...files.map(f => f.submittedAt)].filter(Boolean).sort();
+    const comment = [...new Set((idx || []).map(x => x.comment).filter(Boolean))].join('\n');
+    return {
+      orgDefinedId: st.orgDefinedId, displayName: st.displayName, lastFirst: st.lastFirst, folders: st.folders.sort(),
+      submissions, submittedAt: times[times.length - 1] ?? null, comment, files,
+    };
   }).sort((a, b) => a.lastFirst.localeCompare(b.lastFirst));
 
   return { students, index: { hasIndex: !!indexEntry, names: Object.keys(index).length } };
@@ -159,7 +190,7 @@ function parseSubmissionsZip(buffer) {
 
 function looksLikeText(buf) {
   const n = Math.min(buf.length, 2048);
-  if (!n) return true;
+  if (!n || utf16(buf)) return true;
   let bad = 0;
   for (let i = 0; i < n; i++) { const c = buf[i]; if (c === 0 || (c < 7) || (c > 13 && c < 32)) bad++; }
   return bad / n < 0.02;

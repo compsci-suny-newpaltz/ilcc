@@ -1,29 +1,44 @@
 /*
- * /autograder/:id — results table (per-question pass/fail chips) + a full-width
- * student drawer under it: file tabs / viewer / mapping on the left, per-question
- * results + score override on the right.
+ * /autograder/:id — results table + a full-width student drawer under it:
+ * file tabs / viewer / mapping on the left, per-question results and the
+ * grade on the right.
+ *
+ * An assignment is graded one of two ways (a.grading_mode):
+ *   'completion'  the lab policy — attempt is credit, points off for a question
+ *                 not attempted and for full days late; the autograder drafts
+ *                 the score and comment, a TA confirms (PolicyGrade.jsx)
+ *   'tests'       the score is the weight of the test cases a program passes
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
-  Pencil, Upload, Play, Download, Check, X, ChevronDown, ChevronRight, ChevronLeft,
-  RefreshCw, Save, Bot, User, FileText, Paperclip,
+  Pencil, Upload, Play, Download, X, ChevronRight, ChevronLeft, RefreshCw, Save, Bot, User, Users,
 } from 'lucide-react';
 import Page from '../../components/Page';
 import ps from '../../components/Page.module.css';
 import s from './autograder.module.css';
 import { api } from '../../lib/api';
-import { fmtDate, fmtScore, exportUrl, fileUrl } from './util';
+import { fmtDate, fmtScore, exportUrl, confirmedExportUrl, gradebookUrl, needsCall, plural, policyLine, sortFiles } from './util';
+import { Case, FilesPane, Menu } from './parts';
+import { PolicySummary, PolicyTable, PolicyStudent } from './PolicyGrade';
 import ZipModal from './ZipModal';
+import RosterModal from './RosterModal';
 
 const statusBadge = (st) => ({ graded: ps.badgeOk, error: ps.badgeErr, grading: ps.badgeWarn }[st] || '');
 const inField = (t) => { const tag = t?.tagName; return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable; };
 
-/* Per-question chip state: 'pass' (all cases passed), 'fail' (graded, some failed / no file), 'none' (not graded). */
+/* Per-question chip state by test cases: 'pass' (all cases passed), 'fail' (some failed / no file), 'none' (not graded). */
 const qState = (q) => {
   const rs = q.results || [];
-  if (!rs.length) return 'none';
+  if (!rs.length || rs.every((r) => r.passed == null)) return 'none';
   return rs.every((r) => r.passed) ? 'pass' : 'fail';
+};
+
+const SHOW = {
+  all: () => true,
+  review: needsCall,
+  open: (r) => !r.confirmed_at && !r.pending,
+  absent: (r) => r.is_missing,
 };
 
 export default function Grade() {
@@ -32,11 +47,13 @@ export default function Grade() {
   const [rows, setRows] = useState([]);
   const [sel, setSel] = useState(null);       // submission_id
   const [filter, setFilter] = useState('');
+  const [show, setShow] = useState('all');
   const [sort, setSort] = useState('name');
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [zip, setZip] = useState(false);
+  const [roster, setRoster] = useState(false);
   const [offerGrade, setOfferGrade] = useState(false);
   const drawerRef = useRef(null);
 
@@ -47,6 +64,7 @@ export default function Grade() {
     Promise.all([loadA(), loadRows()]).catch((e) => setErr(e.message));
   }, [loadA, loadRows]);
 
+  const policy = a?.grading_mode === 'completion';
   const questions = useMemo(() => [...(a?.questions || [])].sort((x, y) => (x.number ?? 0) - (y.number ?? 0)), [a]);
   const caseCount = questions.reduce((n, q) => n + (q.testCases?.length || 0), 0);
 
@@ -54,14 +72,21 @@ export default function Grade() {
     const q = filter.trim().toLowerCase();
     let v = rows;
     if (q) v = v.filter((r) => [r.student_name, r.student_email, r.org_defined_id].some((x) => (x || '').toLowerCase().includes(q)));
-    const byName = (x, y) => (x.student_name || x.student_email || '').localeCompare(y.student_name || y.student_email || '');
+    if (policy) v = v.filter(SHOW[show] || SHOW.all);
+    const nameOf = (r) => r.student_name || r.student_email || '';
+    /* A lab graded by the policy lists students the way Brightspace's gradebook does: by last name. */
+    const last = (r) => (policy ? nameOf(r).trim().split(/\s+/).slice(-1)[0] : '');
+    const byName = (x, y) => last(x).localeCompare(last(y)) || nameOf(x).localeCompare(nameOf(y));
+    /* Students who handed in nothing go to the bottom, the way the gradebook lists them. */
+    const absentLast = (x, y) => (x.is_missing ? 1 : 0) - (y.is_missing ? 1 : 0);
     v = [...v].sort((x, y) => {
       if (sort === 'score') return (y.score ?? -1) - (x.score ?? -1) || byName(x, y);
       if (sort === 'scoreAsc') return (x.score ?? -1) - (y.score ?? -1) || byName(x, y);
-      return byName(x, y);
+      if (sort === 'review') return (needsCall(y) ? 1 : 0) - (needsCall(x) ? 1 : 0) || absentLast(x, y) || byName(x, y);
+      return absentLast(x, y) || byName(x, y);
     });
     return v;
-  }, [rows, filter, sort]);
+  }, [rows, filter, sort, show, policy]);
 
   const current = rows.find((r) => r.submission_id === sel) || null;
   const idx = visible.findIndex((r) => r.submission_id === sel);
@@ -71,17 +96,17 @@ export default function Grade() {
     if (n) setSel(n.submission_id);
   }, [visible, sel]);
 
-  // ←/→ (and j/k) navigation; ignored while typing or when the modal is open
+  // ←/→ (and j/k) navigation; ignored while typing or when a modal is open
   useEffect(() => {
     const h = (e) => {
-      if (zip || inField(e.target)) return;
+      if (zip || roster || inField(e.target)) return;
       if (e.key === 'ArrowRight' || e.key === 'j') { go(1); e.preventDefault(); }
       else if (e.key === 'ArrowLeft' || e.key === 'k') { go(-1); e.preventDefault(); }
       else if (e.key === 'Escape' && sel != null) setSel(null);
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
-  }, [go, zip, sel]);
+  }, [go, zip, roster, sel]);
 
   useEffect(() => {
     if (sel != null && drawerRef.current) drawerRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -91,9 +116,10 @@ export default function Grade() {
     setBusy(label); setErr(''); setMsg('');
     try { await fn(); } catch (e) { setErr(e.message); } finally { setBusy(''); }
   };
-  const gradeAll = () => run('gradeAll', async () => {
-    const r = await api(`/grader/assignments/${id}/grade-all`, { method: 'POST' });
-    setMsg(`Graded ${r.graded}/${r.total}${r.errors ? `, ${r.errors} error(s)` : ''}.`);
+  /* onlyNew: after an upload, grade what came in and leave what is already graded (and confirmed) alone. */
+  const gradeAll = (before = '', onlyNew = false) => run('gradeAll', async () => {
+    const r = await api(`/grader/assignments/${id}/grade-all${onlyNew ? '?only=new' : ''}`, { method: 'POST' });
+    setMsg(`${before}Graded ${r.graded}/${r.total}${r.errors ? `, ${r.errors} error(s)` : ''}.`);
     setOfferGrade(false);
     await Promise.all([loadRows(), loadA()]);
   });
@@ -101,15 +127,40 @@ export default function Grade() {
     await api(`/grader/submissions/${current.submission_id}/grade`, { method: 'POST' });
     await loadRows();
   });
+  const confirmAll = () => run('confirmAll', async () => {
+    const r = await api(`/grader/assignments/${id}/confirm-all`, { method: 'POST' });
+    setMsg(`Confirmed ${r.confirmed}.${r.needReview ? ` ${r.needReview} still need${r.needReview === 1 ? 's' : ''} your call.` : ''}${r.notGraded ? ` ${r.notGraded} not graded yet.` : ''}`);
+    await loadRows();
+  });
+
+  const onImported = (n, opts) => {
+    if (!opts?.keepOpen) setZip(false);
+    const said = `Imported ${plural(n, 'submission')}${opts?.unchanged ? ` (${opts.unchanged} unchanged)` : ''}. `;
+    /* A lab graded by the policy goes straight from the zip to drafted grades. */
+    if (policy) { gradeAll(said, true); return; }
+    setMsg(said.trim()); setOfferGrade(true);
+    Promise.all([loadRows(), loadA()]).catch((e) => setErr(e.message));
+  };
 
   const actions = a && (
     <div className={s.actions}>
       <Link to={`/autograder/${id}/edit`} className={ps.btn}><Pencil size={13} /> Edit</Link>
       <button className={ps.btn} onClick={() => setZip(true)}><Upload size={13} /> Upload zip</button>
-      <button className={ps.btn} onClick={gradeAll} disabled={!!busy || rows.length === 0}>
-        {busy === 'gradeAll' ? <span className={ps.spinner} /> : <Play size={13} />} Grade all
+      <button className={ps.btn} onClick={() => gradeAll()} disabled={!!busy || rows.length === 0} title={policy ? 'Runs every program again. Your calls and confirmed grades are kept unless a result changes.' : undefined}>
+        {busy === 'gradeAll' ? <span className={ps.spinner} /> : <Play size={13} />} {policy ? 'Re-grade all' : 'Grade all'}
       </button>
-      <a className={ps.btn} href={exportUrl(id)} download><Download size={13} /> Export CSV</a>
+      {policy ? (
+        <>
+          <button className={ps.btn} onClick={() => setRoster(true)}><Users size={13} /> Class list</button>
+          <Menu label={<><Download size={13} /> Export</>}>
+            <a href={gradebookUrl(id)} download><b>Gradebook</b><span>every student with the deductions, the total and the comment (CSV)</span></a>
+            <a href={confirmedExportUrl(id)} download><b>Brightspace grades, confirmed only</b><span>the file Brightspace imports; scores only, it has no column for comments</span></a>
+            <a href={exportUrl(id)} download><b>Brightspace grades, drafts included</b><span>the same file with the grades you have not confirmed yet</span></a>
+          </Menu>
+        </>
+      ) : (
+        <a className={ps.btn} href={exportUrl(id)} download><Download size={13} /> Export CSV</a>
+      )}
     </div>
   );
 
@@ -124,9 +175,14 @@ export default function Grade() {
               <h2>{a.title}</h2>
               {a.chapter != null && <span className={ps.badge}>ch. {a.chapter}</span>}
               <span className={`${ps.badge} ${a.is_open ? ps.badgeOk : ''}`}>{a.is_open ? 'open' : 'closed'}</span>
-              <span className={`${ps.small} ${ps.muted}`}>due {fmtDate(a.due_at)} · {questions.length} question{questions.length === 1 ? '' : 's'} · {caseCount} test cases · {rows.length} submissions</span>
+              {policy ? (
+                <span className={`${ps.small} ${ps.muted}`}>{policyLine(a)} · {plural(questions.length, 'question')}</span>
+              ) : (
+                <span className={`${ps.small} ${ps.muted}`}>due {fmtDate(a.due_at)} · {plural(questions.length, 'question')} · {caseCount} test cases · {rows.length} submissions</span>
+              )}
             </div>
-            {msg && <span className={`${ps.small} ${ps.muted}`}>{msg}</span>}
+            {busy === 'gradeAll' && policy ? <span className={`${ps.small} ${ps.muted}`}><span className={ps.spinner} /> running every program…</span>
+              : msg && <span className={`${ps.small} ${ps.muted}`} role="status">{msg}</span>}
           </div>
           {offerGrade && (
             <div className={ps.callout}>
@@ -134,17 +190,34 @@ export default function Grade() {
               <div className={ps.cardRow} style={{ flex: 1 }}>
                 <span>Submissions imported. Run the autograder on everything now?</span>
                 <span style={{ display: 'flex', gap: 6 }}>
-                  <button className={ps.btnPrimary} onClick={gradeAll} disabled={!!busy}>Grade all now</button>
+                  <button className={ps.btnPrimary} onClick={() => gradeAll()} disabled={!!busy}>Grade all now</button>
                   <button className={ps.btn} onClick={() => setOfferGrade(false)}>Later</button>
                 </span>
               </div>
             </div>
           )}
+          {policy && questions.length === 0 && (
+            <div className={`${ps.callout} ${ps.calloutWarn}`}>
+              <Pencil size={16} className={ps.calloutIcon} />
+              <span>This lab has no questions yet, so there is nothing to check. <Link to={`/autograder/${id}/edit`}>Add what the lab asks for</Link>, then upload the zip.</span>
+            </div>
+          )}
+
+          {policy && <PolicySummary rows={rows} busy={busy} onConfirmAll={confirmAll} onOpen={setSel} />}
 
           <div className={s.listTools}>
-            <input className={ps.input} placeholder="Filter students…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ maxWidth: 280 }} />
-            <select className={ps.select} value={sort} onChange={(e) => setSort(e.target.value)} title="Sort">
+            <input className={ps.input} placeholder="Filter students…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ maxWidth: 280 }} aria-label="Filter students" />
+            {policy && (
+              <select className={ps.select} value={show} onChange={(e) => setShow(e.target.value)} title="Show" aria-label="Show">
+                <option value="all">Everyone</option>
+                <option value="review">Needs your call</option>
+                <option value="open">Not confirmed yet</option>
+                <option value="absent">Nothing handed in</option>
+              </select>
+            )}
+            <select className={ps.select} value={sort} onChange={(e) => setSort(e.target.value)} title="Sort" aria-label="Sort">
               <option value="name">Name</option>
+              {policy && <option value="review">Needs your call first</option>}
               <option value="score">Score ↓</option>
               <option value="scoreAsc">Score ↑</option>
             </select>
@@ -154,7 +227,13 @@ export default function Grade() {
           </div>
 
           {visible.length === 0 ? (
-            <div className={`${ps.card} ${ps.empty}`}>{rows.length ? 'No matches.' : 'No submissions yet. Students can submit from the editor, or upload a Brightspace zip.'}</div>
+            <div className={`${ps.card} ${ps.empty}`}>
+              {rows.length ? 'No matches.' : policy
+                ? 'No submissions yet. Upload the Brightspace zip for this lab: every program in it is run and a score and comment are drafted for each student.'
+                : 'No submissions yet. Students can submit from the editor, or upload a Brightspace zip.'}
+            </div>
+          ) : policy ? (
+            <PolicyTable a={a} rows={visible} sel={sel} onSelect={setSel} />
           ) : (
             <div className={s.tableWrap}>
               <table className={`${ps.table} ${s.results}`}>
@@ -197,53 +276,41 @@ export default function Grade() {
 
           {current && (
             <div className={s.drawer} ref={drawerRef}>
-              <StudentPanel
-                key={current.submission_id}
-                row={current}
-                questions={questions}
-                pos={{ i: idx, n: visible.length }}
-                onPrev={() => go(-1)} onNext={() => go(1)} onClose={() => setSel(null)}
-                onRegrade={gradeOne} busy={busy === 'gradeOne'}
-                refresh={loadRows}
-              />
+              {policy ? (
+                <PolicyStudent
+                  key={current.submission_id}
+                  a={a} row={current} questions={questions}
+                  pos={{ i: idx, n: visible.length }}
+                  onPrev={() => go(-1)} onNext={() => go(1)} onClose={() => setSel(null)}
+                  onRegrade={gradeOne} busy={busy === 'gradeOne'}
+                  refresh={loadRows}
+                />
+              ) : (
+                <StudentPanel
+                  key={current.submission_id}
+                  row={current}
+                  questions={questions}
+                  pos={{ i: idx, n: visible.length }}
+                  onPrev={() => go(-1)} onNext={() => go(1)} onClose={() => setSel(null)}
+                  onRegrade={gradeOne} busy={busy === 'gradeOne'}
+                  refresh={loadRows}
+                />
+              )}
             </div>
           )}
         </>
       )}
-      {zip && (
-        <ZipModal assignmentId={id} onClose={() => setZip(false)} onImported={(n, opts) => {
-          if (!opts?.keepOpen) setZip(false);
-          setMsg(`Imported ${n} submission${n === 1 ? '' : 's'}.`); setOfferGrade(true);
-          Promise.all([loadRows(), loadA()]).catch((e) => setErr(e.message));
-        }} />
-      )}
+      {zip && <ZipModal assignmentId={id} onClose={() => setZip(false)} onImported={onImported} />}
+      {roster && a && <RosterModal assignmentId={id} term={a.term} onClose={() => setRoster(false)} onChanged={loadRows} />}
     </Page>
   );
 }
 
-/* ---------- student drawer ---------- */
+/* ---------- student drawer (graded by test cases) ---------- */
 
 function StudentPanel({ row, questions, pos, onPrev, onNext, onClose, onRegrade, busy, refresh }) {
-  const files = useMemo(() => [...(row.files || [])].sort((x, y) => {
-    // mapped .a files first (by question number), then other .a, then attachments by name
-    const qx = x.question_number ?? 1e9; const qy = y.question_number ?? 1e9;
-    if (qx !== qy) return qx - qy;
-    const ax = x.ext === 'a' ? 0 : 1; const ay = y.ext === 'a' ? 0 : 1;
-    return ax - ay || (x.name || '').localeCompare(y.name || '');
-  }), [row.files]);
+  const files = useMemo(() => sortFiles(row.files), [row.files]);
   const [fid, setFid] = useState(files[0]?.id ?? null);
-  const [mapErr, setMapErr] = useState('');
-  const [mapping, setMapping] = useState(false);
-  const file = files.find((f) => f.id === fid) || files[0] || null;
-
-  const remap = async (questionId) => {
-    if (!file) return;
-    setMapping(true); setMapErr('');
-    try {
-      await api(`/grader/submissions/${row.submission_id}/files/${file.id}`, { method: 'PUT', body: { questionId } });
-      await refresh();
-    } catch (e) { setMapErr(e.message); } finally { setMapping(false); }
-  };
 
   return (
     <>
@@ -264,42 +331,7 @@ function StudentPanel({ row, questions, pos, onPrev, onNext, onClose, onRegrade,
 
       <div className={s.drawerBody}>
         <div style={{ minWidth: 0 }}>
-          {files.length === 0 ? <div className={`${ps.card} ${ps.empty}`}>No files in this submission.</div> : (
-            <>
-              <div className={s.fileTabs} role="tablist">
-                {files.map((f) => (
-                  <button key={f.id} role="tab" aria-selected={f.id === file?.id} type="button"
-                    className={`${s.fileTab} ${f.id === file?.id ? s.fileTabActive : ''}`} onClick={() => setFid(f.id)} title={f.name}>
-                    <span>{f.name}</span>
-                    <span className={s.extBadge}>{f.ext || '?'}</span>
-                    {f.question_number != null && <span className={s.qBadge}>Q{f.question_number}</span>}
-                  </button>
-                ))}
-              </div>
-              {file && (
-                <>
-                  <div className={s.viewerBar}>
-                    {file.ext === 'a' ? <FileText size={14} className={ps.muted} /> : <Paperclip size={14} className={ps.muted} />}
-                    <span className={ps.muted}>{file.mime || ''}{file.size != null ? ` · ${file.size.toLocaleString()} B` : ''}</span>
-                    {(
-                      <label className={ps.small} style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        Map to
-                        <select className={ps.select} value={file.question_id ?? ''} disabled={mapping} onChange={(e) => remap(e.target.value === '' ? null : Number(e.target.value))}>
-                          {questions.map((q) => <option key={q.id} value={q.id}>Q{q.number}{q.title ? ` — ${q.title}` : ''}</option>)}
-                          <option value="">attachment (not graded)</option>
-                        </select>
-                        {mapping && <span className={ps.spinner} />}
-                      </label>
-                    )}
-                    <a className={ps.btn} href={fileUrl(row.submission_id, file.id)} download={file.name} style={{ padding: '3px 8px', marginLeft: 0 }}><Download size={12} /> Download</a>
-                  </div>
-                  {mapErr && <div className={s.error}>{mapErr}</div>}
-                  <FileViewer key={file.id} submissionId={row.submission_id} file={file} />
-                </>
-              )}
-            </>
-          )}
-
+          <FilesPane row={row} files={files} questions={questions} fid={fid} setFid={setFid} refresh={refresh} />
           <h3 className={ps.h3}>Test results</h3>
           {(row.questions || []).length === 0 ? <div className={`${ps.card} ${ps.empty}`}>This assignment has no questions.</div>
             : (row.questions || []).map((q) => <QuestionResults key={q.question_id ?? q.number} q={q} files={files} onPick={setFid} />)}
@@ -308,41 +340,6 @@ function StudentPanel({ row, questions, pos, onPrev, onNext, onClose, onRegrade,
         <GradePanel row={row} onSaved={refresh} />
       </div>
     </>
-  );
-}
-
-function FileViewer({ submissionId, file }) {
-  const url = fileUrl(submissionId, file.id);
-  const [text, setText] = useState(null);
-  const [err, setErr] = useState('');
-  const isText = !!file.is_text;
-  useEffect(() => {
-    if (!isText) return undefined;
-    let live = true;
-    api(`/grader/submissions/${submissionId}/files/${file.id}`, { raw: true })
-      .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); const t = await r.text(); if (live) setText(t); })
-      .catch((e) => live && setErr(e.message));
-    return () => { live = false; };
-  }, [submissionId, file.id, isText]);
-
-  if (isText) {
-    if (err) return <div className={s.error}>Could not load file: {err}</div>;
-    if (text === null) return <div className={ps.empty}><span className={ps.spinner} /></div>;
-    return (
-      <pre className={`${ps.pre} ${s.source} ${s.viewer}`}>
-        <div className={s.lineWrap}>
-          {text.replace(/\n$/, '').split('\n').map((l, i) => <div key={i} className={s.line}><span>{l || ' '}</span></div>)}
-        </div>
-      </pre>
-    );
-  }
-  if (file.ext === 'pdf') return <iframe title={file.name} src={url} className={s.frame} style={{ height: '70vh' }} />;
-  return (
-    <div className={s.dl}>
-      <Paperclip size={22} />
-      <span>{file.name} is a binary file ({file.ext || 'unknown'}) — no preview.</span>
-      <a className={ps.btnPrimary} href={url} download={file.name}><Download size={14} /> Download</a>
-    </div>
   );
 }
 
@@ -360,48 +357,10 @@ function QuestionResults({ q, files, onPick }) {
           <button type="button" className={`${ps.code} ${s.fileLink}`} onClick={() => onPick(file.id)} title="Show this file" style={{ cursor: 'pointer' }}>{file.name}</button>
         ) : <span className={`${ps.badge} ${ps.badgeErr}`}>no file mapped</span>}
         <span className={`${ps.small} ${ps.muted}`} style={{ marginLeft: 'auto' }}>
-          {rs.length ? `${passed}/${rs.length} passed · ${fmtScore(q.score, q.max)}` : 'not graded'}
+          {st !== 'none' ? `${passed}/${rs.length} passed · ${fmtScore(q.score, q.max)}` : 'not graded'}
         </span>
       </div>
-      {rs.length > 0 && <div className={s.cases}>{rs.map((t) => <Case key={t.test_case_id ?? t.name} t={t} />)}</div>}
-    </div>
-  );
-}
-
-function Case({ t }) {
-  const [open, setOpen] = useState(!t.passed);
-  const hasBody = !t.passed || t.error;
-  return (
-    <div className={s.case}>
-      <div className={s.caseHead} onClick={() => hasBody && setOpen((o) => !o)}>
-        {hasBody ? (open ? <ChevronDown size={14} /> : <ChevronRight size={14} />) : <span style={{ width: 14 }} />}
-        {t.passed ? <Check size={15} className={s.pass} /> : <X size={15} className={s.fail} />}
-        <strong>{t.name || t.test_name}</strong>
-        <span className={`${ps.small} ${ps.muted}`}>w {t.weight}</span>
-        {t.runtime_ms != null && <span className={`${ps.small} ${ps.muted}`}>{t.runtime_ms} ms</span>}
-      </div>
-      {hasBody && open && (
-        <div className={s.caseBody}>
-          {t.error && <pre className={s.errBox}>{t.error}</pre>}
-          {t.diff?.length > 0 && (
-            <table className={s.diff}>
-              <thead><tr><th>line</th><th>expected</th><th>actual</th></tr></thead>
-              <tbody>
-                {t.diff.map((d, i) => (
-                  <tr key={i}>
-                    <td>{d.line}</td>
-                    <td className={s.diffExp}>{d.expected ?? <i className={ps.muted}>(none)</i>}</td>
-                    <td className={s.diffAct}>{d.actual ?? <i className={ps.muted}>(none)</i>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {!t.passed && !t.diff?.length && t.actual_stdout != null && (
-            <><div className={ps.label}>actual stdout</div><pre className={ps.pre} style={{ margin: 0 }}>{t.actual_stdout || '(empty)'}</pre></>
-          )}
-        </div>
-      )}
+      {st !== 'none' && <div className={s.cases}>{rs.map((t) => <Case key={t.test_case_id ?? t.name} t={t} />)}</div>}
     </div>
   );
 }

@@ -37,7 +37,7 @@ export const FAQ = [
   },
   {
     id: 'browser-vs-local', q: 'Browser ILCC vs local install — which should I use?', tags: ['web', 'online', 'install'],
-    a: <>Both run the same assembler and interpreter. The browser version needs no install and is great for quick experiments and sharing. The local install is what labs use, so you need it too. See <Link to="/setup">Setup</Link>.</>,
+    a: <>The browser version needs no install and is great for quick experiments and sharing. It is its own implementation of the assembler and interpreter, written to behave like the course's <C>lcc</C>, and it is tested against every program in the textbook package. The local install is what labs use, so you need it too: if the two ever disagree, the local <C>lcc</C> is the one that counts, and Help → <strong>Report a bug</strong> tells us about the difference. See <Link to="/setup">Setup</Link>.</>,
   },
   {
     id: 'label-error', q: 'My program says “label” error / everything is treated as a label', tags: ['label', 'indent', 'syntax', 'column'],
@@ -56,16 +56,16 @@ export const FAQ = [
     a: <>Click <strong>Share</strong> in the editor. It gives you a URL with the code embedded, so whoever opens it sees exactly your program — no account needed.</>,
   },
   {
-    id: 'submit', q: 'How do I submit to an assignment?', tags: ['submit', 'assignment', 'autograder', 'grade'],
-    a: <>Sign in first. When an assignment is open, a <strong>Submit</strong> button appears in the editor; pick the assignment and submit. Past submissions and results are under <Link to="/my-submissions">My submissions</Link>.</>,
+    id: 'submit', q: 'How do I hand in a lab?', tags: ['submit', 'hand in', 'assignment', 'brightspace', 'autograder', 'grade'],
+    a: <>On Brightspace, in the lab's assignment. This site has no hand-in button. If you wrote the program in the editor, save it first with <strong>Export all tabs</strong> (the download icon above the code): each tab is saved as a file with the tab's name. Then upload the files to Brightspace. Your score and comment come back in Brightspace as well.</>,
   },
   {
-    id: 'autograder-how', q: 'How does the autograder grade my program?', tags: ['autograder', 'grade', 'test', 'stdin', 'stdout', 'score'],
-    a: <>Each assignment has one <em>question</em> per program, and each question has test cases. For every case the grader runs your <C>.a</C> file with the case's stdin (one line per <C>din</C>/<C>sin</C>/<C>ain</C>) and compares what your program prints to the expected output, ignoring trailing whitespace. Your input is not echoed into the compared output. Each passing case earns its weight; your score is the sum over all questions. Test it yourself: run your program in the editor with the sample input from the assignment and check the output matches exactly — extra prompts, spaces or lines count as differences.</>,
+    id: 'autograder-how', q: 'How does the autograder look at my lab?', tags: ['autograder', 'grade', 'test', 'stdin', 'stdout', 'score'],
+    a: <>Your TA uploads the class's Brightspace download. The site matches each of your files to a question by its name, assembles and runs every <C>.a</C>, <C>.bin</C> and <C>.hex</C> file, and shows the TA what each one printed, or the line where it failed to assemble. If the lab has an expected output, yours is compared with it, ignoring spaces at the ends of lines. The TA reads the result, decides the score and writes the comment, so questions about a grade go to your TA. Before you hand in, check that each program assembles and halts: run it with <C>lcc</C> or in the editor.</>,
   },
   {
     id: 'autograder-filenames', q: 'How should I name my files for Brightspace?', tags: ['brightspace', 'filename', 'submit', 'autograder', 'naming'],
-    a: <>Submit one file per question and put the question number in the name: <C>&lt;anything&gt;q&lt;N&gt;.&lt;ext&gt;</C> — any lab/chapter/homework prefix works: <C>lab7q3.a</C>, <C>ch5p12.a</C>, <C>Q1.a</C>, <C>2-4.c</C>, <C>hw3ex0206.a</C>. Every file type is kept and viewable by your TA (<C>.txt</C> <C>.pdf</C> <C>.docx</C> <C>.c</C> <C>.lst</C> <C>.e</C>…); only <C>.a</C> LCC programs are run automatically. If you resubmit, the newest files win. Don't put two questions in one file — only one file can be graded per question.</>,
+    a: <>Hand in one file per question. Name a program after its problem, <C>c0401.a</C>, or put the question number in the name: <C>lab7q3.a</C>, <C>ch5p12.a</C>, <C>Q1.bin</C>. Any lab, chapter or homework prefix is fine. Programs in <C>.a</C>, <C>.bin</C> and <C>.hex</C> files are run. Every other file is kept for your TA to read. Written answers are found automatically in a <C>.txt</C> or <C>.docx</C> file when each one starts with its question number (<C>Q22</C> or <C>22)</C>); answers inside a PDF or a photo are found by your TA instead. If you hand in again, a newer file replaces the older one with the same name. Do not put two programs in one file. Where your lab sheet says something else, follow the lab sheet.</>,
   },
   {
     id: 'textbook-slides', q: 'Where are the textbook and slides?', tags: ['textbook', 'slides', 'pdf', 'materials'],

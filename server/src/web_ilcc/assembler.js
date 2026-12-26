@@ -1811,7 +1811,8 @@ class Assembler {
 			this.error("Missing register");
 			fatalExit("Missing register", 1);
 		}
-		let offset6 = this.evaluateImmediate(operands[2], -32, 31, "offset6"); //// TODO: test bounds, see if input is naive or not
+		// lcc reads "ldr r0, r1" as offset 0; without this the line assembled to nothing and the program ran on, wrong
+		let offset6 = operands[2] === undefined ? 0 : this.evaluateImmediate(operands[2], -32, 31, "offset6"); //// TODO: test bounds, see if input is naive or not
 		if (offset6 === null) return null;
 		let macword = 0x6000 | (dr << 9) | (baser << 6) | (offset6 & 0x3f);
 		return macword;
@@ -1824,7 +1825,7 @@ class Assembler {
 			this.error("Missing register");
 			fatalExit("Missing register", 1);
 		}
-		let offset6 = this.evaluateImmediate(operands[2], -32, 31, "offset6"); //// TODO: test bounds, see if input is naive or not
+		let offset6 = operands[2] === undefined ? 0 : this.evaluateImmediate(operands[2], -32, 31, "offset6"); // "str r0, r1" is offset 0, as in lcc
 		if (offset6 === null) return null;
 		let macword = 0x7000 | (sr << 9) | (baser << 6) | (offset6 & 0x3f);
 		return macword;
