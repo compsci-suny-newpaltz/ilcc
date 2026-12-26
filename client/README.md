@@ -50,7 +50,7 @@ src/editor/          The CodeMirror language for LCC assembly and the breakpoint
 src/lib/api.js       fetch wrapper: JSON in and out, throws on an error status.
 src/lib/repo.js      The repository links (bug reports, the answer key).
 src/data/isa.json    The instruction reference shown on /docs.
-src/data/textbook/   The textbook's original programs, for Import → Textbook.
+src/data/textbook/   The textbook's C programs, which the editor's Import pastes in as comments.
 src/tour/            Steps of the guided tours.
 ```
 

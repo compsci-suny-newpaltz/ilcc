@@ -72,9 +72,9 @@ The autograder, all under `/api/grader` and all TA-only:
 | `GET/POST /assignments`, `GET/PUT/DELETE /assignments/:id` | Labs with their questions, cases and policy numbers. |
 | `POST /assignments/:id/test-cases`, `PUT/DELETE /test-cases/:id` | Single test cases (older clients). |
 | `POST /parse-submissions` | Reads a Brightspace zip and returns the student-by-question table. Stores nothing. |
-| `POST /submissions/import` | Stores the zip's students and files with the mapping the TA confirmed, then grades what is new or changed. |
+| `POST /submissions/import` | Stores the zip's students and files with the mapping the TA confirmed. Work that is exactly what was imported before is left alone, grade and all. |
 | `POST /submissions/bulk` | Stores one program per student from JSON, without a zip (older clients). |
-| `POST /submissions/:id/grade`, `POST /assignments/:id/grade-all` | Grade again: one student, or the lab. |
+| `POST /submissions/:id/grade`, `POST /assignments/:id/grade-all` | Grade one student, or the lab. With `?only=new` the lab call grades only what came in since the last run, which is what the page does after an import. |
 | `GET /assignments/:id/results` | Every student's row for the lab page. |
 | `GET /submissions/:id`, `/source`, `/files/:fileId` | One student: files, runs, marks, review cases. |
 | `PUT /submissions/:id/files/:fileId` | Map a file to another question, or to none. |
