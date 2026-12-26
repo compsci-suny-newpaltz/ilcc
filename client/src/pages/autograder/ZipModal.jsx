@@ -111,7 +111,8 @@ export default function ZipModal({ assignmentId, onClose, onImported }) {
           <button className={s.iconBtn} onClick={onClose} aria-label="Close"><X size={16} /></button>
         </div>
         <p className={`${ps.p} ${ps.small} ${ps.muted}`}>
-          Brightspace → Assignments → Download all submissions. Folder names carry the student name, the OrgDefinedId and when the work was handed in.
+          In Brightspace: Assignments → the lab's menu → View Submissions, show every student on one page, select them all and press Download.
+          Upload the zip as it is: the folder names carry each student's name and number and when the work was handed in.
           Files are matched to questions by the program name or question number in the file name
           (<code className={ps.code}>c0401.a</code>, <code className={ps.code}>lab4q5.a</code> → Q5). You can upload a newer download of the same lab at any time:
           only students whose files changed are graded again, and your decisions are kept.

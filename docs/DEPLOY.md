@@ -35,7 +35,16 @@ curl -s https://hydra.newpaltz.edu/ilcc/api/ready
 ```
 
 `last.sha` is the commit the deploy was started for, and `last.ok` says whether the script
-finished. To run the textbook corpus against the live site:
+finished. Neither proves that the site changed, and the status only knows about deploys the
+webhook started: a run by hand does not show up in it. The reliable sign is the page itself.
+The client's files are named after their content, so a new build has a new name:
+
+```bash
+curl -s https://hydra.newpaltz.edu/ilcc/ | grep -o 'assets/index-[A-Za-z0-9_-]*\.js'
+# the same name before and after a deploy that changed the client means the old code was built
+```
+
+To run the textbook corpus against the live site:
 
 ```bash
 node .github/scripts/smoke-run.mjs https://hydra.newpaltz.edu/ilcc
@@ -65,8 +74,8 @@ checks.
 ### If the site does not change after a deploy
 
 The clone at `/home/infra/web_ilcc` is updated with a fast-forward pull. If the history of
-`main` is ever rewritten (a force-push), that pull cannot succeed, and the script can go on to
-build the old checkout and still report success. Reset the clone once, then deploy:
+`main` is ever rewritten (a force-push), that pull cannot succeed, and the script goes on to
+build the old checkout and still reports success. Reset the clone once, then deploy:
 
 ```bash
 cd /home/infra/web_ilcc && git fetch origin && git reset --hard origin/main
