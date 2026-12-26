@@ -199,7 +199,7 @@ export default function AssignmentForm() {
               </div>
             </div>
             <label className={ps.label}>Description</label>
-            <textarea className={ps.textarea} style={{ fontFamily: 'inherit', fontSize: 13.5 }} value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="Shown to students in the editor." />
+            <textarea className={ps.textarea} style={{ fontFamily: 'inherit', fontSize: 13.5 }} value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="Shown to students on their My submissions page while the lab is open." />
             <label className={s.check}>
               <input type="checkbox" checked={form.is_open} onChange={(e) => set('is_open', e.target.checked)} />
               Open for submissions

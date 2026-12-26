@@ -1,4 +1,5 @@
-/* My submissions — open assignments + autograder results. */
+/* My submissions — open assignments + results of work submitted on the site itself.
+   Labs are handed in on Brightspace; a TA's import of that download is not listed here. */
 import { useEffect, useState, Fragment } from 'react';
 import { ChevronDown, ChevronRight, Check, X, Info } from 'lucide-react';
 import Page from '../../components/Page';
@@ -33,9 +34,9 @@ export default function MySubmissions() {
   const toggle = (id) => setExpanded((x) => ({ ...x, [id]: !x[id] }));
 
   return (
-    <Page title="My submissions" subtitle="Open assignments and the results of everything you've submitted.">
+    <Page title="My submissions" subtitle="Assignments your instructor has opened, and work submitted on this site.">
       <h2 className={ps.h2} style={{ marginTop: 0 }}>Open assignments</h2>
-      <div className={ps.callout}><Info size={16} className={ps.calloutIcon} /><span>Submit from the editor: write your program, then use <strong>Submit</strong> in the header.</span></div>
+      <div className={ps.callout}><Info size={16} className={ps.calloutIcon} /><span>Labs are handed in on <strong>Brightspace</strong>, not here, and your score and comment come back there. To hand in a program you wrote in the editor, save it with <strong>Export all tabs</strong> (the download icon above the code) and upload the file to the lab's assignment in Brightspace.</span></div>
       {!open && <div className={ps.empty}><span className={ps.spinner} /></div>}
       {open && !open.length && <div className={ps.empty}>No assignments are open right now.</div>}
       {open && open.length > 0 && (
@@ -56,7 +57,7 @@ export default function MySubmissions() {
       <h2 className={ps.h2}>Submissions</h2>
       {err && <div className={ps.card}><p className={ps.p}>Couldn't load submissions: {err}</p></div>}
       {!subs && !err && <div className={ps.empty}><span className={ps.spinner} /></div>}
-      {subs && !subs.length && <div className={ps.empty}>You haven't submitted anything yet.</div>}
+      {subs && !subs.length && <div className={ps.empty}>Nothing was submitted on this site from your account. Work handed in on Brightspace is not listed here.</div>}
       {subs && subs.length > 0 && (
         <div style={{ overflowX: 'auto' }}>
           <table className={ps.table}>

@@ -3,7 +3,9 @@ import { useState } from 'react';
 import { ChevronDown, ChevronRight, CircleHelp } from 'lucide-react';
 import ps from '../../components/Page.module.css';
 import s from './autograder.module.css';
-import { ANSWERS_URL } from '../../lib/repo';
+import { ANSWERS_URL, REPO_URL } from '../../lib/repo';
+
+const GUIDE_URL = `${REPO_URL}/blob/main/docs/AUTOGRADER.md`;
 
 const KEY = 'ilcc.autograder.howto.v1';
 const readOpen = () => { try { return localStorage.getItem(KEY) !== 'collapsed'; } catch { return true; } };
@@ -13,12 +15,12 @@ const C = ({ children }) => <code className={ps.code}>{children}</code>;
 const STEPS = [
   ['Create the lab once', <>Title and due date (the lab sheet's deadline). Leave <b>Lab policy</b> selected: 15 points, −2 for each question not attempted, −2 for each full day late, 0 when nothing was handed in. An attempt earns full credit, right or wrong.</>],
   ['List what the lab asks for', <>One question per program or written answer. Type the program names into <b>Add several at once</b> (<C>c0401 c0402 c0403</C>), or give a question the text its file name contains. Expected output is optional: paste the program from the <a href={ANSWERS_URL} target="_blank" rel="noreferrer">answer key</a> and click <b>Run the key</b>.</>],
-  ['Upload the Brightspace zip', <>Brightspace → Assignments → the lab → <b>Download all submissions</b>, then <b>Upload zip</b> on the lab's grade page. Hand-in times, resubmissions and the comments students typed are read from it.</>],
+  ['Upload the Brightspace zip', <>In Brightspace: Assignments → the lab's menu → <b>View Submissions</b>, show every student on one page, select them all and press <b>Download</b>. Leave the zip as it is and choose it under <b>Upload zip</b> on the lab's grade page. Hand-in times, resubmissions and the comments students typed are read from it.</>],
   ['Check the matrix, then Import', <>Rows are students, columns are questions. Each cell is the file that answers that question, matched by its name. Fix a cell that is wrong; a question the student skipped stays empty.</>],
   ['Every program is run and a grade is drafted', <>Each <C>.a</C>, <C>.bin</C> and <C>.hex</C> file is assembled and run. What is wrong goes into the comment (<C>c0403 does not assemble (line 7: …)</C>) and costs nothing. Students on the class list with nothing in the zip get 0.</>],
-  ['Make your calls', <><b>Needs your call</b> lists what the autograder will not decide for you: a PDF it cannot read, a file for the wrong problem, the same program handed in twice, a resubmission after the deadline, a file that matches the key, a question a student left in Brightspace. Open the student to say attempted or not, excuse lateness, or edit the comment.</>],
-  ['Confirm', <><b>Confirm the N that need no decision</b> does the routine ones in one click; the rest you confirm one by one. A student sees a score and comment only after it is confirmed.</>],
-  ['Export', <><b>Gradebook</b> is the spreadsheet: each deduction, the total and the comment. <b>Brightspace grades</b> is the file Grades → Import takes; it carries scores only, because that import has no column for comments.</>],
+  ['Make your calls', <><b>Needs your call</b> lists what the autograder will not decide for you: a PDF it cannot read, a file for the wrong problem, the same program handed in twice, a resubmission after the deadline, a file that matches the key, a comment a student left in Brightspace. Open the student to say attempted or not, excuse lateness, or edit the comment.</>],
+  ['Confirm', <><b>Confirm the N that need no decision</b> does the routine ones in one click; the rest you confirm one by one. Nothing is sent to students from here.</>],
+  ['Export', <><b>Gradebook</b> is the spreadsheet: each deduction, the total and the comment. <b>Brightspace grades</b> is the file Grades → Enter Grades → Import takes; it carries scores only, because that import has no column for comments. Before the first import, check that the number at the start of a student's folder in the download is their Org Defined ID in the Classlist: Brightspace matches students by it.</>],
 ];
 
 export default function HowItWorks() {
@@ -64,6 +66,7 @@ export default function HowItWorks() {
           </div>
           <p className={`${ps.p} ${ps.small} ${ps.muted}`} style={{ margin: '10px 0 0' }}>
             An assignment can instead be graded by <b>test cases</b> (the score is the weight of the cases a program passes): pick it under <i>How it is graded</i> when you create the assignment.
+            {' '}The <a href={GUIDE_URL} target="_blank" rel="noreferrer">full guide</a> has every rule the autograder applies.
           </p>
         </div>
       )}

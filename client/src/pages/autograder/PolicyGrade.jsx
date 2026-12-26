@@ -78,7 +78,7 @@ export function PolicySummary({ rows, onConfirmAll, busy, onOpen }) {
             {ready.length ? `Confirm the ${ready.length} that need${ready.length === 1 ? 's' : ''} no decision`
               : review.length ? 'The rest need your call' : ungraded.length ? 'Nothing graded yet' : 'All confirmed'}
           </button>
-          <span className={`${ps.small} ${ps.muted}`}>Students see a score and comment only after it is confirmed.</span>
+          <span className={`${ps.small} ${ps.muted}`}>Nothing here is sent to students: they get their grade when you enter it in Brightspace.</span>
         </div>
       </div>
 
@@ -119,7 +119,7 @@ export function PolicyTable({ a, rows, sel, onSelect }) {
               </td>
               <td className={`${ps.small} ${ps.muted} ${s.num}`}>
                 {r.is_missing ? 'nothing handed in' : r.turned_in_at ? fmtIn(r.turned_in_at, a.time_zone) : 'time unknown'}
-                {(r.folders || []).length > 1 && <> <span className={ps.badge} title={`Handed in ${r.folders.length} times; the last one is graded`}>×{r.folders.length}</span></>}
+                {(r.folders || []).length > 1 && <> <span className={ps.badge} title={`Handed in ${r.folders.length} times; a newer file replaces an older one with the same name`}>×{r.folders.length}</span></>}
                 {r.student_comment && <> <MessageSquare size={12} aria-label="left a comment" style={{ verticalAlign: '-2px' }} /></>}
               </td>
               <td><LateCell r={r} /></td>
