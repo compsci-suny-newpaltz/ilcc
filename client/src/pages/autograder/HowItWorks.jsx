@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { ChevronDown, ChevronRight, CircleHelp } from 'lucide-react';
 import ps from '../../components/Page.module.css';
 import s from './autograder.module.css';
+import { ANSWERS_URL } from '../../lib/repo';
 
 const KEY = 'ilcc.autograder.howto.v1';
 const readOpen = () => { try { return localStorage.getItem(KEY) !== 'collapsed'; } catch { return true; } };
@@ -12,7 +13,7 @@ const C = ({ children }) => <code className={ps.code}>{children}</code>;
 const STEPS = [
   ['Create an assignment', <>Title, chapter, due date. Toggle <i>Open for submissions</i> to let students submit from the editor.</>],
   ['Add a question per graded program', <>The question <b>number</b> is what students put in their filenames — question 3 ⇒ <C>lab7q3.a</C>, <C>hw2p3.a</C>, <C>q3.a</C>… One file per question; questions with no test cases are graded by hand.</>],
-  ['Add test cases to each question', <>Each case has <b>stdin</b> (one line per <C>din</C>/<C>sin</C>/<C>ain</C>) and the <b>expected stdout</b>. Tip: run your reference solution in the editor with that input and paste its output.</>],
+  ['Add test cases to each question', <>Each case has <b>stdin</b> (one line per <C>din</C>/<C>sin</C>/<C>ain</C>) and the <b>expected stdout</b>. Tip: run the solution from the <a href={ANSWERS_URL} target="_blank" rel="noreferrer">answer key</a> in the editor with that input and paste its output.</>],
   ['Collect submissions', <>Brightspace → Assignments → the assignment → <b>Download all submissions</b>. On the grade page click <b>Upload zip</b>.</>],
   ['Check the mapping matrix', <>Rows are students, columns are questions. Each cell shows which file will be graded for that question (any type — <C>.a</C> is run, others are viewed and graded by hand) — fix any <span className={`${ps.badge} ${ps.badgeWarn}`}>guessed</span> or <span className={`${ps.badge} ${ps.badgeErr}`}>missing</span> cell, then <b>Import</b>.</>],
   ['Grade all', <>Runs every question's test cases against the mapped file for every student. Score = sum of the weights of passed cases across all questions.</>],

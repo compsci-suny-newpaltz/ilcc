@@ -24,7 +24,13 @@ client/   React 19 + Vite 8 + CodeMirror 6 (CSS Modules)
 server/   Express 5 + ws — assembles/runs LCC in worker threads, SQLite, SSO-aware routes
 server/src/web_ilcc/     the assembler + interpreter the app actually runs
 server/src/reference/    vendored upstream interactive_lccjs (tests, docs) — not imported at runtime
+answers/  Answer key: a private submodule for TAs, empty unless you have access
 ```
+
+The answer key is in the private repository `compsci-suny-newpaltz/ilcc-answers`. Nothing in the
+app, the tests or the deploy reads it, so a normal clone works without it. TAs with
+access can fetch it with `git submodule update --init answers`, or open it from the
+**Answer key** button on the autograder page. Never commit worked answers here.
 
 ## Run locally
 

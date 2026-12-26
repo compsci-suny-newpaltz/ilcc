@@ -1,0 +1,59 @@
+; uninit_args.a - main forwards its own (never passed) arguments through two
+; nested calls. They sit past 0xffff, so real lcc reads them as 0.
+            .start startup
+startup:    bl main
+            halt
+
+; show prints its two arguments
+show:       push lr
+            push fp
+            mov fp, sp
+            ldr r0, fp, 2
+            dout r0
+            mov r0, 32
+            aout r0
+            ldr r0, fp, 3
+            dout r0
+            nl
+            mov sp, fp
+            pop fp
+            pop lr
+            ret
+
+; twice shows (a, b), then (a + 1, b - 1)
+twice:      push lr
+            push fp
+            mov fp, sp
+            ldr r0, fp, 3
+            push r0
+            ldr r0, fp, 2
+            push r0
+            bl show
+            add sp, sp, 2
+            ldr r0, fp, 3
+            sub r0, r0, 1
+            push r0
+            ldr r0, fp, 2
+            add r0, r0, 1
+            push r0
+            bl show
+            add sp, sp, 2
+            mov sp, fp
+            pop fp
+            pop lr
+            ret
+
+main:       push lr
+            push fp
+            mov fp, sp
+            ldr r0, fp, 5
+            push r0
+            ldr r0, fp, 2
+            push r0
+            bl twice
+            add sp, sp, 2
+            mov r0, 0
+            mov sp, fp
+            pop fp
+            pop lr
+            ret

@@ -1,13 +1,14 @@
 /* /autograder — list of assignments. */
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Pencil, ClipboardCheck, Trash2, GraduationCap } from 'lucide-react';
+import { Plus, Pencil, ClipboardCheck, Trash2, GraduationCap, KeyRound } from 'lucide-react';
 import Page from '../../components/Page';
 import ps from '../../components/Page.module.css';
 import s from './autograder.module.css';
 import { api } from '../../lib/api';
 import { fmtDate } from './util';
 import HowItWorks from './HowItWorks';
+import { ANSWERS_URL } from '../../lib/repo';
 
 export default function Assignments() {
   const [rows, setRows] = useState(null);
@@ -23,8 +24,14 @@ export default function Assignments() {
 
   const newBtn = <Link to="/autograder/new" className={ps.btnPrimary}><Plus size={14} /> New assignment</Link>;
 
+  const answersBtn = (
+    <a className={ps.btn} href={ANSWERS_URL} target="_blank" rel="noreferrer" title="Private GitHub repository. Ask an admin for access.">
+      <KeyRound size={14} /> Answer key
+    </a>
+  );
+
   return (
-    <Page title="Autograder" subtitle="Create assignments with test cases, collect submissions, grade them, and export to Brightspace." wide actions={newBtn}>
+    <Page title="Autograder" subtitle="Create assignments with test cases, collect submissions, grade them, and export to Brightspace." wide actions={<>{answersBtn}{newBtn}</>}>
       <HowItWorks />
       {err && <div className={s.error}>{err}</div>}
       {rows === null && !err && <div className={ps.empty}><span className={ps.spinner} /></div>}

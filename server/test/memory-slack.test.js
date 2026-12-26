@@ -10,7 +10,8 @@
  *
  * The web interpreter masked the address with & 0xffff, so `ldr r0, fp, 2`
  * read mem[0] (the first instruction word) and a store there clobbered the
- * program. Student report: c0413.a printed "f: 18548 58" instead of "f: 0 0".
+ * program. A program whose main reads its own missing arguments
+ * printed instruction words (18548 58) instead of 0 0.
  */
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -48,9 +49,9 @@ describe('LDR/STR linear addressing (matches real lcc)', () => {
     expect(await run(fixture('mem_slack_negative.a'))).toBe('1111\n0\n2222\n');
   });
 
-  it('c0413 with uninitialised main args prints what real lcc prints', async () => {
-    expect(await run(fixture('c0413_uninit_args.a')))
-      .toBe('f: 0 0\ng: 1 2\nh: 2 3\nk: 5 -1\nh: 3 4\nk: 7 -1\n');
+  it('uninitialised main args read as zero through nested calls', async () => {
+    expect(await run(fixture('uninit_args.a')))
+      .toBe('0 0\n1 -1\n');
   });
 });
 
