@@ -1990,6 +1990,8 @@ class Assembler {
 					return "'".charCodeAt(0);
 				case '\\"':
 					return '"'.charCodeAt(0);
+				case "\\0":
+					return 0;
 				default:
 					this.error(`Invalid escape sequence: ${charContent}`);
 					return null;
