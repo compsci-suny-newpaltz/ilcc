@@ -129,7 +129,7 @@ const hasBytes = (file) => (file.is_text ? String(file.content_text ?? '').trim(
 function mentions(text, question) {
   const t = String(text ?? '').toLowerCase();
   const squashed = t.replace(/[^a-z0-9]+/g, '');
-  for (const p of explicitPatterns(question)) if (containsId(squashed, p)) return true;
+  for (const p of explicitPatterns(question)) if (!FILE_NAME.test(p) && containsId(squashed, p)) return true;
   const n = question.number;
   if (n == null) return false;
   const tagged = new RegExp(`(?:^|[^a-z0-9])(?:q|ques|question|prob|problem|p|ex|exercise|number|no|#)\\s*[.:#-]?\\s*0*${n}(?![0-9])`, 'm');
@@ -282,10 +282,14 @@ function numbersIn(name) {
   }
   return [first, ...rest];
 }
+/* A pattern can be a whole file name: "q1.c" is only a C file with q1 in its name. */
+const FILE_NAME = /\.([a-z]+)$/i;
 /* The file name carries the question's own name ("lab5_c0401.a" for c0401): a match nobody has to doubt. */
 function namedFor(name, question) {
   const s = squash(stem(name));
-  return patternsOf(question).some((p) => containsId(s, p));
+  return patternsOf(question).some((p) => (FILE_NAME.test(p)
+    ? containsId(s, stem(p)) && name.toLowerCase().endsWith(p.toLowerCase().match(FILE_NAME)[0])
+    : containsId(s, p)));
 }
 /* Does this file's NAME say it answers the question? */
 function nameCovers(name, question) {
@@ -299,6 +303,22 @@ const explicitPatterns = (question) => String(question.patterns || '').split(/[,
 function patternsOf(question) {
   const p = explicitPatterns(question);
   return p.length ? p : bookIds(question.title || '');
+}
+
+/*
+ * The questions a file can answer by the number in its name, likeliest first.
+ * A lab with problems of two chapters numbers them 204 and 304. "ch3 problem 4"
+ * and "3_4" say which; a bare "q4" can be either, and then machine code is the
+ * earlier chapter and a program the later one.
+ */
+function numbered(file, questions) {
+  const n = file.questionNumber;
+  const exact = questions.filter((q) => q.number === n);
+  if (exact.length) return exact;
+  const either = questions.filter((q) => q.number > 100 && q.number % 100 === n).sort((x, y) => (file.ext === 'a' ? y.number - x.number : x.number - y.number));
+  const chapter = Number(/(\d{1,2})\D{1,9}\d{1,2}$/.exec(stem(file.name).replace(/^lab[ _.-]*(?:\d+|[ivx]+)/, ''))?.[1]);
+  const said = either.filter((q) => Math.floor(q.number / 100) === chapter);
+  return said.length ? said : either;
 }
 
 /* How good is this file as THE file for a question? Lower is better. */
@@ -336,11 +356,7 @@ function assignFiles(allFiles, questions) {
   };
 
   const hitsOf = new Map();
-  for (const f of files) {
-    const s = squash(stem(f.name));
-    const hits = named.filter((q) => patternsOf(q).some((p) => containsId(s, p)));
-    hitsOf.set(f, hits);
-  }
+  for (const f of files) hitsOf.set(f, named.filter((q) => namedFor(f.name, q)));
   /* Best file first, so a .a wins its question before a .txt of the same name is looked at. */
   const ordered = [...files].sort((x, y) => (['a', 'bin', 'hex'].indexOf(x.ext) + 1 || 9) - (['a', 'bin', 'hex'].indexOf(y.ext) + 1 || 9) || x.name.localeCompare(y.name, undefined, { numeric: true }));
   for (const f of ordered) {
@@ -351,9 +367,9 @@ function assignFiles(allFiles, questions) {
   for (const f of ordered) {
     if (byName[f.name] || hitsOf.get(f).length) continue;
     if (f.questionNumber == null || bookIds(stem(f.name)).length) continue;   // "c0404" is a program id, not question 4
-    const q = questions.find((x) => x.number === f.questionNumber);
+    const q = numbered(f, questions).find((x) => !taken.has(x.number));
     /* "q2.a" for a question that is really called c0402 is only a guess: the 2 may mean something else. */
-    if (q && !taken.has(q.number)) claim(f, q, patternsOf(q).length ? 'order' : 'number');
+    if (q) claim(f, q, patternsOf(q).length ? 'order' : 'number');
   }
   /* Last resort, only when nothing can shift: as many unnamed programs as open program questions. */
   const openQs = questions.filter((q) => q.kind !== 'written' && !taken.has(q.number));
@@ -370,7 +386,7 @@ function assignFiles(allFiles, questions) {
     const ids = bookIds(stem(f.name));
     if (hits.length) extras.push({ name: f.name, number: hits[0].number });        // a second c0401: not a wrong problem
     else if (ids.length) strays.push({ name: f.name, id: ids[0] });
-    else if (f.questionNumber != null && questions.some((q) => q.number === f.questionNumber)) extras.push({ name: f.name, number: f.questionNumber });
+    else if (f.questionNumber != null && numbered(f, questions).length) extras.push({ name: f.name, number: numbered(f, questions)[0].number });
     else if (f.questionNumber != null && RUNNABLE.has(f.ext)) strays.push({ name: f.name, id: `Q${f.questionNumber}` });
   }
   return { byName, strays, extras };
@@ -396,9 +412,12 @@ function strayFor(question, strays, used = new Set()) {
 const normalizedCode = (text) => codeLines(text).map((l) => l.replace(/\s+/g, ' ').toLowerCase()).join('\n');
 const sameProgram = (a, b) => { const x = normalizedCode(a); return !!x && x === normalizedCode(b); };
 
-/* A near-verbatim copy of a non-trivial key file (comments and all) → { same, total }, else null. */
+/*
+ * A near-verbatim copy of a non-trivial key file (comments, spacing and all) → { same, total }, else null.
+ * The spacing is what tells: two right translations of one C program often have the same lines.
+ */
 function keyMatch(studentText, keyText) {
-  const clean = (t) => lines(t).map((l) => l.trim().replace(/\s+/g, ' ')).filter(Boolean);
+  const clean = (t) => lines(t).map((l) => l.trimEnd()).filter(Boolean);
   const key = new Set(clean(keyText));
   const mine = clean(studentText);
   if (key.size < 8 || mine.length < 6) return null;
@@ -548,7 +567,7 @@ function deductionsAddUp(comment, points, score) {
 module.exports = {
   wallClock, zonedTime, fromLocalInput, toLocalInput, fullDaysLate, fmtDay, fmtMoment, termOf,
   codeLines, lccLines, machineWords, labelOf, mentions, evidence,
-  stem, bookIds, containsId, patternsOf, numbersIn, namedFor, nameCovers, assignFiles, strayFor,
+  stem, bookIds, containsId, patternsOf, numbersIn, namedFor, nameCovers, numbered, assignFiles, strayFor,
   sameProgram, keyMatch, runNote, settle, deductionsAddUp,
   RUNNABLE,
 };

@@ -26,6 +26,7 @@ src/services/            The work behind the routes (below).
 src/web_ilcc/            The assembler and the interpreter.
 src/demos/               The demo programs the editor offers.
 src/textbookSources.json The file names Lab Configuration may publish.
+src/courseLabs.json      What each lab of the course asks for, without answers. A new lab is filled in from it.
 src/reference/           A vendored copy of upstream interactive_lccjs. Nothing requires it.
 db/migrations/           The schema, as numbered SQL files.
 scripts/                 gen-cuh63-golden.py: records the real lcc's output for the corpus test.
@@ -68,7 +69,9 @@ The autograder, all under `/api/grader` and all TA-only:
 
 | Path | What |
 |---|---|
-| `GET /settings` | What a new lab starts from: the course time zone and the policy's numbers. |
+| `GET /settings` | What a new lab starts from: the course time zone, the policy's numbers, the course's labs with their questions, the lab to open with, and whether the answer key is on the site. |
+| `POST /answer-key` | Adds a zip of answers to the site's answer key, replacing an answer to the same question. |
+| `POST /answer-key/find` | The answer to each question of a lab, with the output a book program should print. |
 | `GET/POST /assignments`, `GET/PUT/DELETE /assignments/:id` | Labs with their questions, cases and policy numbers. |
 | `POST /assignments/:id/test-cases`, `PUT/DELETE /test-cases/:id` | Single test cases (older clients). |
 | `POST /parse-submissions` | Reads a Brightspace zip and returns the student-by-question table. Stores nothing. |
@@ -139,6 +142,7 @@ here, check it with `lcc` before you call it wrong.
 | `services/submissions.js` | Stores a student's files, and keeps a TA's earlier file mappings when the same file comes in again. |
 | `services/criteria.js` | The rules, as functions without any I/O: which file answers which question, whether a question was attempted, late days, the score, the comment, the review cases. |
 | `services/grader.js` | Runs the programs (`runTestCase`), records the marks, and calls `criteria.settle`. |
+| `services/answer-key.js` | The answers staff uploaded (table `answer_key`) and which question each belongs to. |
 | `routes/grader.js`, `routes/policy.js` | The API above. |
 
 An assignment is graded in one of two modes (`assignments.grading_mode`):
@@ -169,9 +173,10 @@ assignments ─┬─ questions ─── test_cases
                              └─ grades             score and comment, plus the autograder's draft
 roster                        the class list of a term
 labs                          Lab Configuration
+answer_key                    the answers staff uploaded, from which a new lab is filled in
 ```
 
-Student work is in this file. Treat a copy of it like the Brightspace download itself.
+Student work and the answers are in this file. Treat a copy of it like the Brightspace download itself.
 
 ## Tests
 

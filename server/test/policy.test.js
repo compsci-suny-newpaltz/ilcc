@@ -426,10 +426,10 @@ describe('machine code, written answers and answer keys', () => {
     }, ADMIN);
     const zip = brightspaceZip([
       { id: '300001', name: 'Lee Lima', submissions: [{ when: 'Sep 16, 2026 700 PM', files: {
-        'ch2q1.bin': BIN, 'ch2q4.hex': HEX, 'written.txt': 'Q22: nothing prints, f000 runs first.\n\n24) 3000 f000\n' } }] },
+        'ch2q1.bin': BIN, 'ch2q4.hex': HEX, 'written.txt': 'Q22: my first answer.\n\n24) my second answer\n' } }] },
       { id: '300002', name: 'Mo Mike', submissions: [{ when: 'Sep 16, 2026 700 PM', files: {
         'ch2q1.a': '        mov r0, 5\n        dout r0\n        nl\n        halt\n', 'ch2q1.bin': '0000000000000000\n', 'ch2q4.bin': '1101000000000110\n1111000000000010\n1111000000000000\n',
-        'answers.docx': docx('Question 22: nothing prints.') } }] },
+        'answers.docx': docx('Question 22: my only answer.') } }] },
     ]);
     await upload('/api/grader/submissions/import', zip, { assignmentId: String(a.body.id) });
     await post(`/api/grader/assignments/${a.body.id}/grade-all`, {}, ADMIN);
@@ -469,11 +469,11 @@ describe('a lab of written questions', () => {
   /* The shape of a real download of such a lab: two answers to write, files named any which way. Summer 2027 has its own class list. */
   const SCAN = Buffer.from('%PDF-1.4\n\u0000\u0001\u0002 a scan with no text in it\n');
   const PAPERS = [
-    { id: '500001', name: 'Ava Adams', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'lab12q1.txt': 'tables and fixups ...', 'lab12q2.txt': 'it prints 13 because ...' } }] },
+    { id: '500001', name: 'Ava Adams', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'lab12q1.txt': 'tables and fixups ...', 'lab12q2.txt': 'my explanation ...' } }] },
     /* nothing in the names, both answers labelled inside */
-    { id: '500002', name: 'Ben Boyd', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'linking.txt': 'Q1\nS 0001 ...\n', 'more.txt': 'Question 2: it prints 13.\n' } }] },
+    { id: '500002', name: 'Ben Boyd', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'linking.txt': 'Q1\nmy tables ...\n', 'more.txt': 'Question 2: my explanation.\n' } }] },
     /* nothing in the names and only one of the two inside */
-    { id: '500003', name: 'Cat Cole', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'work.txt': 'Q1\nS 0001 ...\n' } }] },
+    { id: '500003', name: 'Cat Cole', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'work.txt': 'Q1\nmy tables ...\n' } }] },
     /* her own three programs, numbered 1 to 3, and a scan */
     { id: '500004', name: 'Dee Diaz', submissions: [{ when: 'Jun 1, 2027 700 PM', files: { 'function1.a': prints('a'), 'function2.a': prints('b'), 'function3.a': prints('c'), 'scan.pdf': SCAN } }] },
     /* everything in one PDF the autograder cannot read */
@@ -561,7 +561,7 @@ describe('a newer download of the same lab', () => {
   ];
 
   it('the deadline is typed on the course clock, whatever zone the browser is in', async () => {
-    expect((await get('/api/grader/settings', ADMIN)).body).toEqual({ time_zone: 'America/New_York', points: 15, question_penalty: 2, late_penalty: 2 });
+    expect((await get('/api/grader/settings', ADMIN)).body).toMatchObject({ time_zone: 'America/New_York', points: 15, question_penalty: 2, late_penalty: 2 });
     const r = await post('/api/grader/assignments', {
       title: 'Lab 5 (spring)', grading_mode: 'completion', due_local: '2026-09-30T23:59',
       questions: Object.entries(KEY).map(([name, out], i) => ({ number: i + 1, title: name, testCases: [{ name: 'output', stdin: '', expected_stdout: out }] })),

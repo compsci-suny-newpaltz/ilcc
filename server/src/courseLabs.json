@@ -1,0 +1,101 @@
+{
+  "source": "Fall 2026",
+  "labs": [
+    { "title": "Lab 1", "chapter": 1, "points": 20, "questions": [
+      { "number": 101, "title": "C practice 1", "kind": "written", "patterns": "q1.c, practice1" },
+      { "number": 102, "title": "C practice 2", "kind": "written", "patterns": "q2.c, practice2" },
+      { "number": 1, "title": "Ch1 Q1", "kind": "written" },
+      { "number": 3, "title": "Ch1 Q3", "kind": "written" },
+      { "number": 5, "title": "Ch1 Q5", "kind": "written" },
+      { "number": 6, "title": "Ch1 Q6", "kind": "written", "description": "First two numbers only." },
+      { "number": 7, "title": "Ch1 Q7", "kind": "written", "description": "First two numbers only." },
+      { "number": 8, "title": "Ch1 Q8", "kind": "written", "description": "First two numbers only." },
+      { "number": 9, "title": "Ch1 Q9", "kind": "written" },
+      { "number": 12, "title": "Ch1 Q12", "kind": "written" }
+    ] },
+    { "title": "Lab 2", "chapter": 1, "questions": [
+      { "number": 105, "title": "C practice 5", "kind": "written", "patterns": "q5.c, practice5" },
+      { "number": 106, "title": "C practice 6", "kind": "written", "patterns": "q6.c, practice6" },
+      { "number": 107, "title": "C practice 7", "kind": "written", "patterns": "q7.c, practice7" },
+      { "number": 3, "title": "Ch1 Q3", "kind": "written" },
+      { "number": 13, "title": "Ch1 Q13", "kind": "written" },
+      { "number": 14, "title": "Ch1 Q14", "kind": "written" },
+      { "number": 18, "title": "Ch1 Q18", "kind": "written", "description": "First two numbers only." }
+    ] },
+    { "title": "Lab 3", "chapter": 2, "questions": [
+      { "number": 201, "title": "Ch2 Q1", "patterns": "ch2q1" },
+      { "number": 204, "title": "Ch2 Q4", "patterns": "ch2q4" },
+      { "number": 206, "title": "Ch2 Q6", "patterns": "ch2q6" },
+      { "number": 301, "title": "Ch3 Q1", "patterns": "ch3q1" },
+      { "number": 303, "title": "Ch3 Q3", "patterns": "ch3q3" },
+      { "number": 304, "title": "Ch3 Q4", "patterns": "ch3q4" }
+    ] },
+    { "title": "Lab 4", "chapter": 3, "questions": [
+      { "number": 12, "title": "Ch3 Q12" },
+      { "number": 14, "title": "Ch3 Q14" },
+      { "number": 17, "title": "Ch3 Q17" },
+      { "number": 22, "title": "Ch3 Q22", "kind": "written" },
+      { "number": 24, "title": "Ch3 Q24", "kind": "written" },
+      { "number": 25, "title": "Ch3 Q25", "kind": "written" }
+    ] },
+    { "title": "Lab 5", "chapter": 4, "questions": [
+      { "number": 1, "title": "c0401" },
+      { "number": 2, "title": "c0402" },
+      { "number": 3, "title": "c0403" },
+      { "number": 4, "title": "c0405" }
+    ] },
+    { "title": "Lab 6", "chapter": 4, "questions": [
+      { "number": 1, "title": "c0410" },
+      { "number": 2, "title": "c0411" },
+      { "number": 3, "title": "c0412" },
+      { "number": 4, "title": "c0413" }
+    ] },
+    { "title": "Lab 7", "chapter": 5, "questions": [
+      { "number": 1, "title": "c0502" },
+      { "number": 2, "title": "c0503" },
+      { "number": 3, "title": "c0504" },
+      { "number": 4, "title": "c0505" },
+      { "number": 5, "title": "c0601", "input": "50" },
+      { "number": 6, "title": "c0607" }
+    ] },
+    { "title": "Lab 8", "chapter": 7, "questions": [
+      { "number": 1, "title": "c0701" },
+      { "number": 2, "title": "c0702" },
+      { "number": 3, "title": "c0706" },
+      { "number": 4, "title": "c0710" },
+      { "number": 5, "title": "c0714" },
+      { "number": 6, "title": "c0709", "is_optional": true }
+    ] },
+    { "title": "Lab 9", "chapter": 9, "questions": [
+      { "number": 1, "title": "c0902" },
+      { "number": 2, "title": "c0903" },
+      { "number": 3, "title": "c0904" },
+      { "number": 4, "title": "c1001" },
+      { "number": 5, "title": "c1002" },
+      { "number": 6, "title": "c1003" },
+      { "number": 7, "title": "c0906", "input": "1\n2\n3\n4\n5\n-1", "is_optional": true },
+      { "number": 8, "title": "c1008", "is_optional": true }
+    ] },
+    { "title": "Lab 10", "chapter": 10, "questions": [
+      { "number": 1, "title": "c1007" },
+      { "number": 2, "title": "c1009" }
+    ] },
+    { "title": "Lab 11", "chapter": 11, "questions": [
+      { "number": 3, "title": "Ch11 Q3 (c1102)", "patterns": "c1102, q3", "input": "3\n5\n7" },
+      { "number": 4, "title": "Ch11 Q4 (slowmul)", "patterns": "ex1101, slowmul, q4, 1104" },
+      { "number": 5, "title": "Ch11 Q5 (1000 / 2)", "patterns": "q5, 1105" },
+      { "number": 11, "title": "Ch11 Q11 (primes)", "patterns": "q11, 1111, prime", "is_optional": true }
+    ] },
+    { "title": "Lab 12", "chapter": 12, "questions": [
+      { "number": 1, "title": "Q1 (link p1 p2 p3 by hand)", "kind": "written" },
+      { "number": 2, "title": "Q2 (link p1 p3 p2 and explain)", "kind": "written" }
+    ] },
+    { "title": "Lab 13", "chapter": 12, "questions": [
+      { "number": 1, "title": "Ch12 Q1", "kind": "written" },
+      { "number": 2, "title": "Ch12 Q2", "kind": "written" },
+      { "number": 6, "title": "Ch12 Q6", "kind": "written" },
+      { "number": 12, "title": "Ch12 Q12", "kind": "written" },
+      { "number": 14, "title": "Ch12 Q14", "kind": "written" }
+    ] }
+  ]
+}

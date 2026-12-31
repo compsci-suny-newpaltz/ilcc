@@ -129,11 +129,12 @@ Two things never go in this repository:
 - **Student work.** Brightspace downloads, names and IDs stay out of the code, the tests and
   the fixtures. The fixtures use made-up students.
 - **Worked answers.** They live in the private repository `compsci-suny-newpaltz/ilcc-answers`,
-  linked here as the `answers/` submodule. Nothing in the app, the tests or the deploy reads
-  it, so a normal clone works without it. TAs with access run
+  linked here as the `answers/` submodule. The code, the tests and the deploy do not read it,
+  so a normal clone works without it. TAs with access run
   `git submodule update --init answers`, or open it from the **Answer key** button on the
-  autograder page. An answer key pasted into a question on the site is stored in the site's
-  database only and is never sent to students.
+  autograder page. For the site, staff upload that repository's zip once on **New
+  assignment**: the answers are then stored in the site's database only and are never sent to
+  students.
 
 ## Adding textbook sources
 

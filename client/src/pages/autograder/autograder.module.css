@@ -170,6 +170,8 @@
 .qMeta select { width: auto; max-width: 100%; }
 .key { margin-top: 10px; font-size: 13.5px; }
 .key summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
+.start { margin-bottom: 14px; }
+.start a { color: var(--accent); }
 .quick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 14px; }
 .quick input { flex: 1; min-width: 220px; }
 

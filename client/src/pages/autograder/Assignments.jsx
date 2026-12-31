@@ -41,7 +41,7 @@ export default function Assignments() {
             <GraduationCap size={32} style={{ opacity: 0.5 }} />
             <p className={ps.p}><strong>No assignments yet.</strong></p>
             <p className={`${ps.p} ${ps.muted}`}>
-              The flow: <b>1.</b> create the lab once, with its due date and one question per thing it asks for &nbsp;→&nbsp;
+              The flow: <b>1.</b> create the lab once: it comes with its questions and answers, you set the due date &nbsp;→&nbsp;
               <b>2.</b> upload the Brightspace submissions zip (students can also submit from the editor) &nbsp;→&nbsp;
               <b>3.</b> every program is run and a score and comment are drafted &nbsp;→&nbsp;
               <b>4.</b> make the calls the autograder leaves to you, confirm, and export.

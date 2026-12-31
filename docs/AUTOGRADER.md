@@ -33,10 +33,21 @@ A lab is out of 15 with −2 and −2 unless you change the numbers on its form.
 
 ### 1. Create the lab
 
-**Autograder → New assignment.** Give it the title you use in Brightspace (the grades export
-names its column after it) and the due date and time from the lab sheet, normally 11:59 PM.
-The time is read on the course clock, named next to the field, whatever time zone your
-computer is in. Leave **Lab policy** selected.
+**Autograder → New assignment.** The page opens on the next lab of the term, already filled
+in: title, chapter, points, one question per thing the Fall 2026 lab sheet asks for, the
+answer to each, and the output each book program should print. Pick another lab, or a blank
+form, under **Start from**. What you change here changes only this assignment.
+
+The first time, the page says that the answers are not on the site yet. Open the private
+answer key on GitHub, choose **Code → Download ZIP**, and upload that zip there. The answers
+stay on the server for every later lab. To correct or add some, open **Answer key** in the
+same place and upload a newer zip, or a zip with one lab's solutions: an answer to the same
+question is replaced and the others stay. Labs you already created keep the answers they have.
+
+Set the due date and time from the lab sheet, normally 11:59 PM. The time is read on the
+course clock, named next to the field, whatever time zone your computer is in. Keep the title
+the same as in Brightspace, because the grades export names its column after it. Leave **Lab
+policy** selected.
 
 **Open for submissions** only lists the lab, with its description and due date, on the
 students' **My submissions** page. Students hand in on Brightspace either way, so it can stay
@@ -45,24 +56,30 @@ off.
 The **term** (Fall 2026) is filled in from the due date. It decides which class list the lab
 uses, so keep it the same for every lab of a semester.
 
-### 2. List the questions
+### 2. Check the questions
 
-One question for each thing the lab asks for.
+One question for each thing the lab asks for. When this term's sheet differs from the filled-in
+list, remove or add questions.
 
 - **Add several at once** takes names separated by spaces: `c0401 c0402 c0403 q22`. A
   textbook program name becomes a question that looks for that name in the students' file
-  names. `q22` becomes question 22.
+  names. `q22` becomes question 22. When the answer key has them, their answers are filled in.
 - **Answer is**: *an LCC program* (it is run) or *written, or any other file* (it is looked
   up in the student's documents, and you read it).
 - **File name contains**: only if the students' files will be named something the title does
-  not say. Several fragments can be separated by commas.
+  not say. Several fragments can be separated by commas. A fragment with an extension, such
+  as `q1.c`, is only found in files of that type.
+- **Question number**: a lab with problems from two chapters numbers them by chapter, so 204
+  is problem 4 of chapter 2 and 304 is problem 4 of chapter 3.
 - **Optional**: for bonus work.
-- **Answer key** and **expected output** are optional. Paste the key program and press **Run
-  the key to fill in the expected output**. If the program reads input, type the input lines
-  under **stdin** first. With an expected output the comment can say what a
-  student's program printed instead. With a key the site also tells you when a student's file
-  is a near copy of it, comments included. The key stays in the site's database and is never
-  shown to students.
+- **Answer key** and **expected output** are optional. They are filled in from the site's
+  answer key. For anything else, paste the key program and press **Run the key to fill in the
+  expected output**. If the program reads input, type the input lines under **stdin** first.
+  With an expected output the comment can say what a student's program printed instead.
+  End-of-chapter problems have none, because students word their own prompts and messages.
+  The key is shown to you next to each student's work, and the site tells you when a file is a
+  near copy of it, comments and spacing included. It stays in the site's database and is
+  never shown to students.
 
 ### 3. Get the download from Brightspace
 
@@ -209,7 +226,10 @@ In this order:
    panel.
 2. The question's own name in the file name: `c0401.a`, `lab5_c0401.a`, `C0401 (1).a`.
 3. A question number in the file name: `lab7q3.a`, `ch5p12.a`, `Q1.bin`. Any lab, chapter or
-   homework prefix is ignored.
+   homework prefix is ignored. In a lab with problems from two chapters the chapter counts:
+   `ch3_q4.a` and `3_4.a` are problem 4 of chapter 3. A bare `q4` can be either one, so
+   machine code goes to the earlier chapter and a program to the later one: check those in the
+   table.
 4. Position in the list, but only when every program is there and none of the names says
    which question it answers. A skipped question can therefore never shift the files after
    it.
@@ -268,5 +288,15 @@ mode. Assignments made before the lab policy existed are in this mode.
 
 ## Privacy
 
-Student work is uploaded into the site's own database on the campus server and is visible to
-staff only. Keep Brightspace downloads out of the git repository and out of bug reports.
+Student work and the answer key are uploaded into the site's own database on the campus server
+and are visible to staff only. Keep Brightspace downloads and answers out of the git
+repository and out of bug reports.
+
+## Changing the list of labs
+
+Which problems each lab asks for is in `server/src/courseLabs.json`, without answers. Change it
+when a lab sheet changes for good. For each question: `number` and `title`, and where needed
+`kind` (`written`), `patterns` (**File name contains**), `is_optional`, and `input` (the lines a
+program reads when its key is run for the expected output). The answer is found by the title:
+`c0401`, `Ch3 Q12`, `C practice 1`, or else by the lab and the question number
+(`labs/lab12/q1.txt` in the answer key).

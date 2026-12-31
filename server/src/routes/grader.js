@@ -19,6 +19,7 @@ const { parseSubmissionsZip } = require('../services/submissions-zip');
 const { gradeSubmission, gradeAssignment, syncMissing } = require('../services/grader');
 const { storeSubmission, questionIdFor, questionsFor, questionsForMatching, filesFor, taDecisions, fileKey } = require('../services/submissions');
 const criteria = require('../services/criteria');
+const answerKey = require('../services/answer-key');
 const policy = require('./policy');
 
 const router = express.Router();
@@ -239,8 +240,30 @@ function assignmentView(id) {
 
 /* ---------- assignments ---------- */
 
-/* What a new assignment starts from. */
-router.get('/settings', (req, res) => res.json({ time_zone: config.courseTimeZone, points: 15, question_penalty: 2, late_penalty: 2 }));
+/* What a new assignment starts from: the policy's numbers, the course's labs with their questions, and whether the key is here. */
+router.get('/settings', (req, res) => res.json({
+  time_zone: config.courseTimeZone, points: 15, question_penalty: 2, late_penalty: 2,
+  labs: answerKey.labs, labs_from: answerKey.source, next_lab: answerKey.nextLab(), answer_key: answerKey.status(),
+}));
+
+/* The answers for a lab's questions, in the same order; null where the key has none. */
+router.post('/answer-key/find', async (req, res, next) => {
+  try {
+    const { title, chapter, questions } = req.body || {};
+    if (!Array.isArray(questions) || questions.length > 100) throw bad('questions[] required');
+    res.json({ answers: await answerKey.answersFor({ title, chapter }, questions) });
+  } catch (e) { next(e); }
+});
+
+/* Put the answer key on the site, or add to it: a zip of the private ilcc-answers repository or of one lab's solutions. */
+router.post('/answer-key', upload.single('zip'), (req, res, next) => {
+  try {
+    if (!req.file) throw bad('zip file required (field "zip")');
+    const r = answerKey.load(req.file.buffer, req.user.email);
+    logger.info({ by: req.user.email, added: r.added, files: r.files }, 'answer key uploaded');
+    res.status(201).json(r);
+  } catch (e) { next(e); }
+});
 
 router.get('/assignments', (req, res) => res.json(q.listAssignments.all()));
 
