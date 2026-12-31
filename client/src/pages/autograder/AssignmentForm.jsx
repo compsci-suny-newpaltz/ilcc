@@ -1,12 +1,16 @@
-/* /autograder/new and /autograder/:id/edit — assignment + how it is graded + questions + test case editor. */
-import { useEffect, useState } from 'react';
+/*
+ * /autograder/new and /autograder/:id/edit — assignment + how it is graded + questions + test case editor.
+ * A new assignment opens on the next lab of the course, with its questions, answers and expected output filled in.
+ */
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { Plus, Trash2, ArrowUp, ArrowDown, Info, Save, Play } from 'lucide-react';
+import { AlertTriangle, Plus, Trash2, ArrowUp, ArrowDown, Info, Save, Play } from 'lucide-react';
 import Page from '../../components/Page';
 import ps from '../../components/Page.module.css';
 import s from './autograder.module.css';
 import { api } from '../../lib/api';
-import { toLocalInput, zoneName } from './util';
+import { ANSWERS_URL } from '../../lib/repo';
+import { fmtDate, toLocalInput, zoneName } from './util';
 
 const blankCase = () => ({ id: null, name: '', stdin: '', expected_stdout: '', weight: 1 });
 const blankQuestion = (number = 1, cases = 1) => ({
@@ -14,6 +18,8 @@ const blankQuestion = (number = 1, cases = 1) => ({
   testCases: Array.from({ length: cases }, blankCase),
 });
 const isBlank = (c) => !c.name.trim() && !c.stdin && !c.expected_stdout;
+/* A lab of the course (GET /grader/settings) as questions of the form; '' is the blank form. */
+const questionsOf = (lab) => (lab ? lab.questions.map((q) => ({ ...blankQuestion(q.number, 0), ...q })) : [blankQuestion(1, 0)]);
 
 /* GET /assignments/:id → editable questions[]; legacy testCases at top level → question 1. */
 function fromServer(a) {
@@ -31,6 +37,37 @@ function fromServer(a) {
   return [{ ...blankQuestion(1), testCases: legacy.length ? legacy : [blankCase()] }];
 }
 
+/* Whether the answers are on this site, and the way to put them there. */
+function AnswerKey({ files, updatedAt, busy, onFile }) {
+  const link = <a href={ANSWERS_URL} target="_blank" rel="noreferrer">private answer key</a>;
+  const input = (
+    <input type="file" accept=".zip,application/zip" className={ps.input} style={{ marginTop: 8 }} disabled={busy} aria-label="Answer key zip"
+      onChange={(e) => { onFile(e.target.files?.[0]); e.target.value = ''; }} />
+  );
+  if (!files) {
+    return (
+      <div className={`${ps.callout} ${ps.calloutWarn}`} style={{ marginBottom: 0 }}>
+        <AlertTriangle size={16} className={ps.calloutIcon} />
+        <div>
+          <b>The answers are not on this site yet</b>, so only the questions are filled in. Open the {link} on GitHub, choose <b>Code → Download ZIP</b> and
+          upload that zip here. This is needed once. The answers are kept on the server and only staff can see them.
+          {input}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <details className={s.key}>
+      <summary>Answer key <span className={ps.muted}>({files} files on this site, uploaded {fmtDate(updatedAt)})</span></summary>
+      <div className={`${ps.small} ${ps.muted}`}>
+        To update it, upload a newer zip of the {link}, or a zip with one lab&apos;s solutions. An answer to the same question is replaced and the rest stays.
+        Labs that are already created keep the answers they have.
+      </div>
+      {input}
+    </details>
+  );
+}
+
 export default function AssignmentForm() {
   const { id } = useParams();
   const nav = useNavigate();
@@ -43,7 +80,11 @@ export default function AssignmentForm() {
   /* The deadline is typed on the course's clock (the zone Brightspace's times are in), not the browser's. */
   const [tz, setTz] = useState('');
   const [questions, setQuestions] = useState([blankQuestion(1, 0)]);
-  const [loading, setLoading] = useState(editing);
+  const [course, setCourse] = useState(null);       // new assignment only: { labs, from, key: { files, updated_at } }
+  const [lab, setLab] = useState('');               // the course lab the form was filled in from
+  const filledIn = useRef('');                      // …and its questions at that moment, to tell whether they were edited
+  const [filling, setFilling] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const [quick, setQuick] = useState('');           // "c0401 c0402 q22" → one question each
@@ -51,7 +92,14 @@ export default function AssignmentForm() {
   const [keyErr, setKeyErr] = useState({});         // question index → message
 
   useEffect(() => {
-    if (!editing) { api('/grader/settings').then((x) => setTz(x.time_zone || '')).catch(() => {}); return; }
+    if (!editing) {
+      api('/grader/settings').then((x) => {
+        setTz(x.time_zone || '');
+        setCourse({ labs: x.labs || [], from: x.labs_from, key: x.answer_key || {} });
+        return startFrom(x.next_lab || '', x.labs || []);
+      }).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+      return;
+    }
     api(`/grader/assignments/${id}`).then((a) => {
       setTz(a.time_zone || '');
       setForm({
@@ -60,9 +108,57 @@ export default function AssignmentForm() {
       });
       setQuestions(fromServer(a));
     }).catch((e) => setErr(e.message)).finally(() => setLoading(false));
-  }, [id, editing]);
+  }, [id, editing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const policy = form.grading_mode === 'completion';
+
+  /*
+   * Ask the site's answer key about questions → a function that puts the answers into a list of questions.
+   * Only a question without an answer gets one, and only one without test cases gets the expected output.
+   */
+  const findAnswers = async (qs, { title, chapter }) => {
+    const { answers } = await api('/grader/answer-key/find', {
+      method: 'POST', body: { title, chapter, questions: qs.map((q) => ({ title: q.title, number: q.number, kind: q.kind, input: q.input })) },
+    });
+    const found = new Map(qs.map((q, i) => [Number(q.number), answers[i]]));
+    return (list) => list.map((q) => {
+      const a = found.get(Number(q.number));
+      if (!a || q.key_text) return q;
+      const cases = a.testCases.map((c) => ({ ...blankCase(), ...c }));
+      return { ...q, key_text: a.key_text, testCases: cases.length && q.testCases.every(isBlank) ? cases : q.testCases };
+    });
+  };
+  /* Fill the form in from a lab of the course ('' = a blank form). What the lab does not say, such as the due date, stays. */
+  const startFrom = async (title, labs = course.labs) => {
+    const from = labs.find((l) => l.title === title);
+    let qs = questionsOf(from);
+    setFilling(true); setErr(''); setKeyErr({});
+    try { if (from) qs = (await findAnswers(qs, from))(qs); } catch (e) { setErr(e.message); }
+    setForm((f) => ({ ...f, title, chapter: from?.chapter ?? '', points: from?.points ?? 15, grading_mode: 'completion' }));
+    setQuestions(qs); setLab(title); setFilling(false);
+    filledIn.current = JSON.stringify(qs);
+  };
+  const edited = () => JSON.stringify(questions) !== filledIn.current;
+  const pickLab = (title) => {
+    if (edited() && !window.confirm(`Replace the questions below with ${title ? `the ones of ${title}` : 'a blank form'}?`)) return;
+    startFrom(title);
+  };
+  const uploadKey = async (file) => {
+    if (!file) return;
+    setFilling(true); setErr('');
+    try {
+      const body = new FormData();
+      body.append('zip', file);
+      const key = await api('/grader/answer-key', { method: 'POST', body });
+      setCourse((c) => ({ ...c, key }));
+      /* Nothing edited since the lab was filled in: take every answer from the new key, not only the missing ones. */
+      const fresh = lab && !edited();
+      const qs = fresh ? questionsOf(course.labs.find((l) => l.title === lab)) : questions;
+      const next = (await findAnswers(qs, form))(qs);
+      setQuestions(next);
+      if (fresh) filledIn.current = JSON.stringify(next);
+    } catch (e) { setErr(e.message); } finally { setFilling(false); }
+  };
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const setMode = (mode) => {
@@ -91,23 +187,24 @@ export default function AssignmentForm() {
   const addSeveral = () => {
     const tokens = quick.split(/[\s,;]+/).map((t) => t.trim()).filter(Boolean);
     if (!tokens.length) return;
-    setQuestions((qs) => {
-      const untouched = (q) => q.id == null && !q.title.trim() && !q.patterns.trim() && !q.description && !q.key_text && q.testCases.every(isBlank);
-      const out = qs.length === 1 && untouched(qs[0]) ? [] : [...qs];
-      const used = new Set(out.map((q) => Number(q.number)));
-      const titles = new Set(out.map((q) => q.title.trim().toLowerCase()).filter(Boolean));
-      const nextFree = () => { let n = 1; while (used.has(n)) n++; return n; };
-      for (const t of tokens) {
-        const m = /^(?:q|#)?0*(\d{1,3})$/i.exec(t);
-        const number = m && !used.has(Number(m[1])) ? Number(m[1]) : m ? null : nextFree();
-        const title = m ? '' : t;
-        if (number == null || (title && titles.has(title.toLowerCase()))) continue;       // already there
-        used.add(number); if (title) titles.add(title.toLowerCase());
-        out.push({ ...blankQuestion(number, policy ? 0 : 1), title });
-      }
-      return out.length ? out : qs;
-    });
+    const untouched = (q) => q.id == null && !q.title.trim() && !q.patterns.trim() && !q.description && !q.key_text && q.testCases.every(isBlank);
+    const have = questions.length === 1 && untouched(questions[0]) ? [] : questions;
+    const used = new Set(have.map((q) => Number(q.number)));
+    const titles = new Set(have.map((q) => q.title.trim().toLowerCase()).filter(Boolean));
+    const nextFree = () => { let n = 1; while (used.has(n)) n++; return n; };
+    const added = [];
+    for (const t of tokens) {
+      const m = /^(?:q|#)?0*(\d{1,3})$/i.exec(t);
+      const number = m && !used.has(Number(m[1])) ? Number(m[1]) : m ? null : nextFree();
+      const title = m ? '' : t;
+      if (number == null || (title && titles.has(title.toLowerCase()))) continue;       // already there
+      used.add(number); if (title) titles.add(title.toLowerCase());
+      added.push({ ...blankQuestion(number, policy ? 0 : 1), title });
+    }
     setQuick('');
+    if (!added.length) return;
+    setQuestions([...have, ...added]);
+    findAnswers(added, form).then(setQuestions).catch((e) => setErr(e.message));
   };
   const removeQuestion = (qi) => setQuestions((qs) => {
     if (qs.length === 1) return qs;
@@ -179,12 +276,35 @@ export default function AssignmentForm() {
   const totalCases = questions.reduce((a, q) => a + q.testCases.length, 0);
   const totalWeight = questions.reduce((a, q) => a + q.testCases.reduce((b, c) => b + (Number(c.weight) || 0), 0), 0);
   const required = questions.filter((q) => !q.is_optional).length;
+  const unanswered = questions.filter((q) => !q.key_text.trim()).map((q) => q.title.trim() || `Q${q.number}`);
 
   return (
     <Page title={editing ? 'Edit assignment' : 'New assignment'} wide>
       {loading ? <div className={ps.empty}><span className={ps.spinner} /></div> : (
         <form onSubmit={submit}>
           {err && <div className={s.error}>{err}</div>}
+          {!editing && course && (
+            <div className={`${ps.card} ${s.start}`}>
+              <label className={ps.label} style={{ marginTop: 0 }} htmlFor="start-from">Start from</label>
+              <div className={s.panelRow}>
+                <select id="start-from" className={ps.select} value={lab} disabled={filling} onChange={(e) => pickLab(e.target.value)}>
+                  {course.labs.map((l) => <option key={l.title} value={l.title}>{l.title}: {l.questions.map((q) => q.title).join(', ')}</option>)}
+                  <option value="">A blank form</option>
+                </select>
+                {filling && <span className={ps.spinner} />}
+              </div>
+              {lab && (
+                <p className={`${ps.p} ${ps.small}`} style={{ margin: '8px 0 0' }}>
+                  These are the questions of the {course.from} lab sheet{course.key.files ? ', with their answers and the expected output' : ''}.
+                  {' '}<b>Set the due date</b>, change what is different this term, and create the assignment.
+                </p>
+              )}
+              {lab && course.key.files > 0 && unanswered.length > 0 && !filling && (
+                <p className={`${ps.p} ${ps.small}`} style={{ margin: '6px 0 0' }}>Not in the answer key: {unanswered.join(', ')}.</p>
+              )}
+              <AnswerKey files={course.key.files} updatedAt={course.key.updated_at} busy={filling} onFile={uploadKey} />
+            </div>
+          )}
           <div className={ps.card}>
             <label className={ps.label} style={{ marginTop: 0 }}>Title</label>
             <input className={ps.input} value={form.title} onChange={(e) => set('title', e.target.value)} placeholder="Lab 5" required />
@@ -304,57 +424,58 @@ export default function AssignmentForm() {
               </div>
               <textarea className={ps.textarea} rows={2} style={{ fontFamily: 'inherit', fontSize: 13, minHeight: 40 }} value={q.description} onChange={(e) => setQ(qi, 'description', e.target.value)} placeholder="Description (optional)" />
 
+              <details className={s.key} open={!!q.key_text}>
+                <summary>Answer key <span className={ps.muted}>(optional — stays on the server, TAs only)</span></summary>
+                <textarea className={ps.textarea} rows={6} value={q.key_text} onChange={(e) => setQ(qi, 'key_text', e.target.value)} spellCheck={false} aria-label="Answer key"
+                  placeholder={q.kind === 'written' ? 'The right answer. It is shown next to each student\'s work when you grade.' : "Paste the key's .a source. It fills in the expected output below, and a submission that copies it is pointed out to you."} />
+                {q.kind !== 'written' && (
+                  <div className={s.panelRow} style={{ marginTop: 6 }}>
+                    <button type="button" className={ps.btn} disabled={!q.key_text.trim() || keyBusy != null} onClick={() => fillFromKey(qi)}>
+                      {keyBusy === qi ? <span className={ps.spinner} /> : <Play size={13} />} Run the key to fill in the expected output
+                    </button>
+                    {keyErr[qi] && <span className={`${ps.small} ${s.fail}`}>{keyErr[qi]}</span>}
+                  </div>
+                )}
+              </details>
               {q.kind === 'written' ? (
                 <p className={`${ps.p} ${ps.small} ${ps.muted}`} style={{ margin: '8px 0 0' }}>
                   Counts as attempted when a file is named for this question, or when an answer labelled with the question number is found in a
                   {' '}<code className={ps.code}>.txt</code> or <code className={ps.code}>.docx</code> the student uploaded. PDFs and photos are left for you to check.
                 </p>
               ) : (
-                <>
-                  <details className={s.key} open={!!q.key_text}>
-                    <summary>Answer key <span className={ps.muted}>(optional — stays on the server, TAs only)</span></summary>
-                    <textarea className={ps.textarea} rows={6} value={q.key_text} onChange={(e) => setQ(qi, 'key_text', e.target.value)} placeholder="Paste the key's .a source. It fills in the expected output below, and a submission that copies it is pointed out to you." spellCheck={false} aria-label="Answer key" />
-                    <div className={s.panelRow} style={{ marginTop: 6 }}>
-                      <button type="button" className={ps.btn} disabled={!q.key_text.trim() || keyBusy != null} onClick={() => fillFromKey(qi)}>
-                        {keyBusy === qi ? <span className={ps.spinner} /> : <Play size={13} />} Run the key to fill in the expected output
-                      </button>
-                      {keyErr[qi] && <span className={`${ps.small} ${s.fail}`}>{keyErr[qi]}</span>}
-                    </div>
-                  </details>
-                  <div className={s.qCases}>
-                    {q.testCases.length === 0 && (
-                      <span className={`${ps.small} ${ps.muted}`}>No expected output: the program is still run and its output shown to you, but the comment cannot say whether it is right.</span>
-                    )}
-                    {q.testCases.map((c, i) => (
-                      <div key={c.id ?? `new-${i}`} className={s.tc}>
-                        <div className={s.tcHead}>
-                          <span className={`${ps.muted} ${ps.small}`}>#{i + 1}</span>
-                          <input type="text" className={ps.input} value={c.name} onChange={(e) => setCase(qi, i, 'name', e.target.value)} placeholder={policy ? 'output' : `Test ${i + 1}`} />
-                          {!policy && (
-                            <>
-                              <label className={`${ps.small} ${ps.muted}`}>weight</label>
-                              <input type="number" className={ps.input} min="0" step="any" value={c.weight} onChange={(e) => setCase(qi, i, 'weight', e.target.value)} />
-                            </>
-                          )}
-                          <button type="button" className={s.iconBtn} onClick={() => moveCase(qi, i, -1)} disabled={i === 0} title="Move up"><ArrowUp size={14} /></button>
-                          <button type="button" className={s.iconBtn} onClick={() => moveCase(qi, i, 1)} disabled={i === q.testCases.length - 1} title="Move down"><ArrowDown size={14} /></button>
-                          <button type="button" className={s.iconBtn} onClick={() => removeCase(qi, i)} disabled={q.testCases.length === 1 && !policy} title="Remove"><Trash2 size={14} /></button>
+                <div className={s.qCases}>
+                  {q.testCases.length === 0 && (
+                    <span className={`${ps.small} ${ps.muted}`}>No expected output: the program is still run and its output shown to you, but the comment cannot say whether it is right.</span>
+                  )}
+                  {q.testCases.map((c, i) => (
+                    <div key={c.id ?? `new-${i}`} className={s.tc}>
+                      <div className={s.tcHead}>
+                        <span className={`${ps.muted} ${ps.small}`}>#{i + 1}</span>
+                        <input type="text" className={ps.input} value={c.name} onChange={(e) => setCase(qi, i, 'name', e.target.value)} placeholder={policy ? 'output' : `Test ${i + 1}`} />
+                        {!policy && (
+                          <>
+                            <label className={`${ps.small} ${ps.muted}`}>weight</label>
+                            <input type="number" className={ps.input} min="0" step="any" value={c.weight} onChange={(e) => setCase(qi, i, 'weight', e.target.value)} />
+                          </>
+                        )}
+                        <button type="button" className={s.iconBtn} onClick={() => moveCase(qi, i, -1)} disabled={i === 0} title="Move up"><ArrowUp size={14} /></button>
+                        <button type="button" className={s.iconBtn} onClick={() => moveCase(qi, i, 1)} disabled={i === q.testCases.length - 1} title="Move down"><ArrowDown size={14} /></button>
+                        <button type="button" className={s.iconBtn} onClick={() => removeCase(qi, i)} disabled={q.testCases.length === 1 && !policy} title="Remove"><Trash2 size={14} /></button>
+                      </div>
+                      <div className={s.tcRow}>
+                        <div>
+                          <label className={ps.label}>stdin</label>
+                          <textarea className={ps.textarea} value={c.stdin} onChange={(e) => setCase(qi, i, 'stdin', e.target.value)} placeholder="one input per line" spellCheck={false} />
                         </div>
-                        <div className={s.tcRow}>
-                          <div>
-                            <label className={ps.label}>stdin</label>
-                            <textarea className={ps.textarea} value={c.stdin} onChange={(e) => setCase(qi, i, 'stdin', e.target.value)} placeholder="one input per line" spellCheck={false} />
-                          </div>
-                          <div>
-                            <label className={ps.label}>expected stdout</label>
-                            <textarea className={ps.textarea} value={c.expected_stdout} onChange={(e) => setCase(qi, i, 'expected_stdout', e.target.value)} placeholder="exact program output" spellCheck={false} />
-                          </div>
+                        <div>
+                          <label className={ps.label}>expected stdout</label>
+                          <textarea className={ps.textarea} value={c.expected_stdout} onChange={(e) => setCase(qi, i, 'expected_stdout', e.target.value)} placeholder="exact program output" spellCheck={false} />
                         </div>
                       </div>
-                    ))}
-                    <button type="button" className={ps.btn} onClick={() => addCase(qi)}><Plus size={14} /> {policy ? 'Add expected output' : 'Add test case'}</button>
-                  </div>
-                </>
+                    </div>
+                  ))}
+                  <button type="button" className={ps.btn} onClick={() => addCase(qi)}><Plus size={14} /> {policy ? 'Add expected output' : 'Add test case'}</button>
+                </div>
               )}
             </div>
           ))}

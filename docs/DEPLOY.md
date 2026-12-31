@@ -83,8 +83,9 @@ cd /home/infra/web_ilcc && git fetch origin && git reset --hard origin/main
 ```
 
 The `answers/` submodule is not needed for a build. It is a private repository, a plain pull
-leaves it as an empty folder, `.dockerignore` keeps it out of the image, and nothing in the
-app reads it.
+leaves it as an empty folder, `.dockerignore` keeps it out of the image, and the app does not
+read it. The answers on the site are in its database: staff upload the private repository's zip
+on **Autograder → New assignment**. That is needed once, and again only for a new database.
 
 ## Where things live
 
@@ -136,7 +137,7 @@ type.
 
 ## Database changes
 
-The schema is the numbered files in `server/db/migrations/` (`001_init` to `004_lab_policy`).
+The schema is the numbered files in `server/db/migrations/` (`001_init` to `005_answer_key`).
 The server applies any new file when it starts, so a deploy that adds one needs no manual
 step. Migrations so far only add tables and columns, so the previous version of the code
 still runs on the migrated database and a rollback needs no database change. Keep it that
@@ -159,8 +160,8 @@ the node from time to time:
 kubectl -n hydra-infra cp $(kubectl -n hydra-infra get pod -l app=ilcc -o name | cut -d/ -f2):/data/backups /home/infra/backups/ilcc/
 ```
 
-The database holds student work and grades. A backup is as sensitive as a Brightspace
-download.
+The database holds student work, grades and the answer key. A backup is as sensitive as a
+Brightspace download.
 
 ## Course files
 

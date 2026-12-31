@@ -234,6 +234,7 @@ function PolicyQuestion({ a, row, q, files, onPick, refresh }) {
   const auto = q.attempted_auto == null ? 'cannot tell' : q.attempted_auto ? 'attempted' : 'not attempted';
   const cost = q.is_optional ? '' : ` (−${a.question_penalty})`;
   const seg = (on) => `${s.seg} ${on ? s.segOn : ''}`;
+  const key = (a.questions || []).find((x) => x.id === q.question_id)?.key_text;
 
   return (
     <div className={s.qResult}>
@@ -263,6 +264,12 @@ function PolicyQuestion({ a, row, q, files, onPick, refresh }) {
           {q.run.error && <pre className={s.errBox}>{q.run.line ? `line ${q.run.line}: ` : ''}{q.run.error}</pre>}
           {(q.run.stdout || !q.run.error) && <pre className={ps.pre} style={{ margin: '4px 0 0' }}>{q.run.stdout || '(nothing)'}</pre>}
         </div>
+      )}
+      {key && (
+        <details className={s.key}>
+          <summary>Answer key</summary>
+          <pre className={ps.pre} style={{ margin: 0 }}>{key}</pre>
+        </details>
       )}
 
       {q.graded && (

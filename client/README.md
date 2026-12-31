@@ -59,7 +59,7 @@ The autograder page, `src/pages/autograder`:
 | File | Shows |
 |---|---|
 | `Assignments.jsx` | The list of labs. |
-| `AssignmentForm.jsx` | A lab: due date, how it is graded, the questions, answer keys. |
+| `AssignmentForm.jsx` | A lab: due date, how it is graded, the questions, answer keys. A new one comes filled in, and the answer key is uploaded here. |
 | `Grade.jsx` | A lab's page: Upload zip, Export, Class list, and the test-case view. |
 | `PolicyGrade.jsx` | The lab-policy view: the class table, **Needs your call**, and a student's panel. |
 | `ZipModal.jsx` | The student-by-question table shown before an import. |
