@@ -92,6 +92,30 @@ describe('file names → questions', () => {
     expect(two.byName).toEqual({});
   });
 
+  it('a lab with problems of two chapters: 204 is problem 4 of chapter 2', () => {
+    const lab3 = [201, 204, 206, 301, 303, 304].map((n) => ({ number: n, title: `Ch${Math.floor(n / 100)} Q${n % 100}`, kind: 'program', patterns: `ch${Math.floor(n / 100)}q${n % 100}` }));
+    const numbers = (files) => Object.fromEntries(Object.entries(c.assignFiles(files, lab3).byName).map(([name, x]) => [name, x.number]));
+    /* the name says the chapter */
+    expect(numbers([f('ch2_q4.bin', 4), f('ch3_q4.a', 4), f('chpt3_problem1.a', 1), f('labIII2_1.a', 1)]))
+      .toEqual({ 'ch2_q4.bin': 204, 'ch3_q4.a': 304, 'chpt3_problem1.a': 301, 'labIII2_1.a': 201 });
+    /* it does not: machine code is chapter 2, a program chapter 3, and what is left over takes the other */
+    expect(numbers([f('q1.a', 1), f('q1.bin', 1), f('q3.a', 3), f('q6.bin', 6)])).toEqual({ 'q1.a': 301, 'q1.bin': 201, 'q3.a': 303, 'q6.bin': 206 });
+    expect(numbers([f('q5.a', 5)])).toEqual({});
+    /* the assembled copy of a program is a second file for the question, not a wrong problem */
+    expect(c.assignFiles([f('q6.a', 6), f('q6.bin', 6)], lab3)).toMatchObject({ byName: { 'q6.a': { number: 206 } }, extras: [{ name: 'q6.bin', number: 206 }], strays: [] });
+  });
+
+  it('a pattern can be a whole file name', () => {
+    const lab1 = [{ number: 101, title: 'C practice 1', kind: 'written', patterns: 'q1.c, practice1' }, { number: 1, title: 'Ch1 Q1', kind: 'written', patterns: '' }];
+    const { byName } = c.assignFiles([f('q1.c', 1), f('q1.txt', 1)], lab1);
+    expect(byName['q1.c'].number).toBe(101);
+    expect(byName['q1.txt'].number).toBe(1);
+    expect(c.nameCovers('lab1_q1.c', lab1[0])).toBe(true);
+    expect(c.nameCovers('q1.pdf', lab1[0])).toBe(false);
+    expect(c.mentions('q1 c is a language', lab1[0])).toBe(false);
+    expect(c.mentions('C Practice 1:\nint main()', lab1[0])).toBe(true);
+  });
+
   it('reads the questions a file name claims', () => {
     expect(c.numbersIn('ch3q24-25.txt')).toEqual([24, 25]);
     expect(c.numbersIn('lab4 q5, q12.a')).toEqual([5, 12]);
@@ -143,14 +167,14 @@ describe('was the question attempted?', () => {
   it('written answers: found by label in a shared document, or handed to a TA', () => {
     const q22 = { number: 22, title: 'Q22', kind: 'written' };
     const doc = (name, t, readable = true) => ({ name, ext: name.split('.').pop(), readable, text: t });
-    expect(c.evidence(q22, null, [doc('answers.txt', '17) ...\n22) nothing prints, f000 runs first\n')]).attempted).toBe(true);
-    expect(c.evidence(q22, null, [doc('answers.txt', 'Question 22: nothing prints')]).attempted).toBe(true);
+    expect(c.evidence(q22, null, [doc('answers.txt', '17) ...\n22) my answer to this one\n')]).attempted).toBe(true);
+    expect(c.evidence(q22, null, [doc('answers.txt', 'Question 22: my answer')]).attempted).toBe(true);
     expect(c.evidence(q22, null, [doc('ch3q22-25.txt', 'no labels in here')]).attempted).toBe(true);        // the name says so
-    expect(c.evidence(q22, null, [doc('answers.txt', '24. 3000 f000')]).attempted).toBeNull();              // maybe unlabelled
+    expect(c.evidence(q22, null, [doc('answers.txt', '24. my table')]).attempted).toBeNull();              // maybe unlabelled
     expect(c.evidence(q22, null, [doc('Lab4A.pdf', '', false)]).attempted).toBeNull();                      // unreadable
     expect(c.evidence(q22, null, [doc('ch3p5.a', '; Q22 is mentioned in a program')]).attempted).toBe(false);
     expect(c.evidence(q22, null, []).attempted).toBe(false);
-    expect(c.evidence(q22, text('q22.txt', 'nothing prints')).attempted).toBe(true);
+    expect(c.evidence(q22, text('q22.txt', 'my answer')).attempted).toBe(true);
   });
 
   it('spots the same program twice and a copy of the key', () => {
@@ -161,6 +185,7 @@ describe('was the question attempted?', () => {
     const key = Array.from({ length: 12 }, (_, i) => `  add r${i % 8}, r0, 1 ; step ${i}`).join('\n');
     expect(c.keyMatch(key, key)).toEqual({ same: 12, total: 12 });
     expect(c.keyMatch(key.replace(/; step/g, '; my step'), key)).toBeNull();
+    expect(c.keyMatch(key.replace(/ {2}add /g, '\tadd\t'), key)).toBeNull();                    // the same right answer, typed by someone else
     expect(c.keyMatch('  halt\n', '  halt\n')).toBeNull();                                    // trivial files prove nothing
   });
 });

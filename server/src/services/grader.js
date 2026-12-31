@@ -333,7 +333,7 @@ function settleSubmission(submissionId) {
     const loose = files.filter(f => f.question_id == null && f.mapped_by !== 'ta' && criteria.RUNNABLE.has(f.ext) && !told.has(f.name));
     const open = questions.filter(x => x.kind !== 'written' && !x.is_optional && !files.some(f => f.question_id === x.id));
     /* Numbered like a question this lab does not have: "function3.a" where the lab has Q1 and Q2. */
-    const offLab = loose.filter(f => { const n = questionNumber(f.name); return n != null && !criteria.bookIds(criteria.stem(f.name)).length && !questions.some(x => x.number === n); });
+    const offLab = loose.filter(f => { const n = questionNumber(f.name); return n != null && !criteria.bookIds(criteria.stem(f.name)).length && !criteria.numbered({ ...f, questionNumber: n }, questions).length; });
     /* Files that got their question from a bare number in the name, which is only as good as the student's numbering. */
     const byNumber = files.filter(f => f.question_id != null && f.mapped_by === 'auto' && !criteria.namedFor(f.name, questions.find(x => x.id === f.question_id) || {}));
     if (loose.length && open.length) {
